@@ -53,7 +53,7 @@
     network: 'تعذّر الاتصال بالخادم. تحقّق من الاتصال وحاول مرة أخرى.',
     server: 'حدث خطأ في الخادم. حاول مرة أخرى لاحقاً.',
     not_configured: 'لم يُضبط الاتصال بالخادم بعد (js/supabase-config.js).',
-    unavailable: 'هذه الخدمة غير مفعّلة على خادم التطوير بعد.'
+    unavailable: 'هذه الخدمة غير مفعّلة على الخادم بعد.'
   };
 
   /** What the login page says after each kind of sign-out. */

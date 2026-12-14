@@ -7,7 +7,8 @@ const assert = require('node:assert/strict');
 const C = require('../js/core.js');
 
 const NOW = new Date(2026, 11, 12, 10, 0, 0);
-const seed = () => C.createSeed(NOW);
+const { createSeed } = require('./support/sample-data.js');
+const seed = () => createSeed(NOW);
 const inTwoDays = C.addDays(C.toISODate(NOW), 2);
 
 /**
@@ -250,7 +251,7 @@ test('sanitizing clears invalid role and estimate values instead of guessing', (
   assert.deepEqual(state.tasks.slice(0, 5).map((t) => t.estimateMinutes), [null, null, null, null, 90]);
 });
 
-test('new values survive save → reload (JSON round trip through readStoredState)', () => {
+test('new values survive a JSON round trip through sanitizeState', () => {
   const { state } = C.sanitizeState(legacyPayload());
   const p = C.validateProject({ name: 'Reemlink 2', status: 'active', primaryDeveloperId: 'dev-hadel', backupDeveloperId: 'dev-marwa' }, state);
   assert.ok(p.ok);
@@ -259,8 +260,7 @@ test('new values survive save → reload (JSON round trip through readStoredStat
   assert.ok(t.ok, JSON.stringify(t.errors));
   state.tasks.push({ id: 'tsk-reem2', createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(), ...t.value });
 
-  const reloaded = C.readStoredState(JSON.stringify(state));
-  assert.equal(reloaded.kind, 'ok');
+  const reloaded = C.sanitizeState(JSON.parse(JSON.stringify(state)));
   assert.deepEqual(reloaded.state, state, 'nothing changes on reload');
   const rp = C.byId(reloaded.state.projects, 'prj-reem2');
   assert.equal(rp.primaryDeveloperId, 'dev-hadel');
@@ -271,21 +271,6 @@ test('new values survive save → reload (JSON round trip through readStoredStat
   // Older records are still "not set" after the round trip.
   assert.equal(C.byId(reloaded.state.projects, 'prj-reemlink').primaryDeveloperId, null);
   assert.equal(C.byId(reloaded.state.tasks, 'tsk-legacy').estimateMinutes, null);
-});
-
-test('readStoredState: newer, malformed and unknown versions are reported, never replaced', () => {
-  assert.deepEqual(C.readStoredState(JSON.stringify({ version: C.SCHEMA_VERSION + 1, developers: [] })), { kind: 'newer', version: C.SCHEMA_VERSION + 1 });
-  assert.equal(C.readStoredState(JSON.stringify({ version: 99, anything: true })).kind, 'newer');
-  assert.equal(C.readStoredState('{not json').kind, 'unreadable');
-  assert.equal(C.readStoredState('[]').kind, 'unreadable');
-  assert.equal(C.readStoredState('null').kind, 'unreadable');
-  assert.equal(C.readStoredState(JSON.stringify({ version: '1' })).kind, 'unreadable');
-  assert.equal(C.readStoredState(JSON.stringify({ version: 0 })).kind, 'unreadable');
-  assert.equal(C.readStoredState(JSON.stringify({ version: 1.5 })).kind, 'unreadable');
-  assert.equal(C.readStoredState(JSON.stringify({ version: 1, developers: [] })).kind, 'unreadable');
-  const ok = C.readStoredState(JSON.stringify(legacyPayload()));
-  assert.equal(ok.kind, 'ok');
-  assert.equal(ok.dropped, 0);
 });
 
 test('sample data gives every project two different roles and every task an estimate', () => {

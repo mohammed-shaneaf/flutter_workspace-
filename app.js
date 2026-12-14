@@ -3,8 +3,7 @@
  *
  * Security note: every piece of user-provided text is inserted with
  * textContent / Text nodes through the `h()` helper. innerHTML is never used
- * with data. This is a frontend demo safeguard, not a substitute for
- * server-side validation and authorization.
+ * with data. The server still validates and authorises every change.
  */
 (function () {
   'use strict';
@@ -12,8 +11,8 @@
   var C = window.TWCore;
   var viewEl = document.getElementById('view');
 
-  if (!C || !window.TWStore) {
-    viewEl.textContent = 'تعذّر تحميل ملفات التطبيق. تأكد من وجود الملف js/core.js و js/store.js ثم أعد تحميل الصفحة.';
+  if (!C || !window.TWAuth || !window.TWShared) {
+    viewEl.textContent = 'تعذّر تحميل ملفات التطبيق. أعد تحميل الصفحة.';
     return;
   }
 
@@ -138,43 +137,38 @@
   /* Storage                                                             */
   /* ================================================================== */
 
-  // Loading, backups and saving live in js/store.js.
-  // With a signed-in session the screens show the team's shared data from the
-  // development backend (js/shared-store.js). Without one, the local demo.
+  // The workspace lives on the team's server (js/shared-store.js). Without a
+  // signed-in session there is nothing to show: go to the login page.
   var SESSION_KEY = 'tw-member-session';
-  var authClient = window.TWAuth && window.TWShared ? window.TWAuth.createClient(window.TW_SUPABASE || {}) : null;
+  var authClient = window.TWAuth.createClient(window.TW_SUPABASE || {});
   var sessionToken = null;
-  try { sessionToken = window.sessionStorage.getItem(SESSION_KEY); } catch (e) { /* no storage: demo */ }
-  // ?local=1 opens the local demo on purpose, even with a session (offered
-  // when the shared workspace is not deployed on the server yet).
-  var forceLocal = /(?:^|[?&])local=1(?:&|$)/.test(location.search);
-  var shared = !!(authClient && authClient.configured && sessionToken && !forceLocal);
-  var SCOPE = shared ? 'على خادم الفريق' : 'في هذا المتصفح';
+  try { sessionToken = window.sessionStorage.getItem(SESSION_KEY); } catch (e) { /* no storage: sign in again */ }
+  if (!authClient.configured || !sessionToken) {
+    location.replace('login.html');
+    return;
+  }
+  var SCOPE = 'على خادم الفريق';
 
-  var Store = !shared
-    ? window.TWStore.createStore(C, function () { return window.localStorage; })
-    : window.TWShared.createSharedStore({
-      call: authClient.call,
-      token: sessionToken,
-      isEditing: function () { return !!document.querySelector('dialog[open]:not(.dialog--closing)'); },
-      onUpdate: function () { render(); },
-      onError: function (err, message) { notifyError(message); },
-      onSignedOut: function () {
-        try { window.sessionStorage.removeItem(SESSION_KEY); } catch (e) { /* ignore */ }
-        location.replace('login.html');
-      }
-    });
+  var Store = window.TWShared.createSharedStore({
+    call: authClient.call,
+    token: sessionToken,
+    isEditing: function () { return !!document.querySelector('dialog[open]:not(.dialog--closing)'); },
+    onUpdate: function () { render(); },
+    onError: function (err, message) { notifyError(message); },
+    onSignedOut: function () {
+      try { window.sessionStorage.removeItem(SESSION_KEY); } catch (e) { /* ignore */ }
+      location.replace('login.html');
+    }
+  });
 
   // A shared change is shown before the server has stored it: warn before
   // closing or reloading while one is still on its way.
-  if (shared) {
-    window.addEventListener('beforeunload', function (e) {
-      if (Store.isBusy()) { e.preventDefault(); e.returnValue = ''; }
-    });
-  }
+  window.addEventListener('beforeunload', function (e) {
+    if (Store.isBusy()) { e.preventDefault(); e.returnValue = ''; }
+  });
 
-  /** In shared mode, hides controls the server would refuse. */
-  function allowed(check, item) { return !shared || Store[check](item); }
+  /** Hides controls the server would refuse. */
+  function allowed(check, item) { return Store[check](item); }
 
   /** Commit + render + feedback. Returns true on success. */
   function save(mutator, successMessage, toastType) {
@@ -213,7 +207,7 @@
   function toast(message, type) {
     type = type || 'success';
     // A shared change is only reported as done once the server has stored it.
-    if (shared && type !== 'info' && Store.isBusy()) {
+    if (type !== 'info' && Store.isBusy()) {
       Store.pending.then(function (stored) { if (stored) toast(message, type); });
       return;
     }
@@ -262,51 +256,6 @@
     );
     alertsEl.append(el);
     return el;
-  }
-
-  function showStoreNotices() {
-    Store.notices.forEach(function (n) {
-      if (n.kind === 'memory') {
-        addAlert({
-          tone: 'warning', title: 'التخزين المحلي غير متاح.',
-          text: 'يبدو أن المتصفح يمنع حفظ البيانات (مثل وضع التصفح الخاص أو إعدادات الخصوصية). يمكنك تجربة الواجهة، لكن التغييرات ستضيع عند تحديث الصفحة.'
-        });
-      } else if (n.kind === 'corrupt') {
-        addAlert({
-          tone: 'warning', title: 'تعذّرت قراءة البيانات المحفوظة.',
-          text: 'احتفظنا بنسخة كاملة منها في هذا المتصفح باسم ' + n.backupKey + '، ثم بدأنا ببيانات تجريبية جديدة' +
-            (n.saved ? '.' : '، لكن تعذّر حفظها، لذلك ستضيع التغييرات عند تحديث الصفحة.')
-        });
-      } else if (n.kind === 'backup-failed') {
-        addAlert({
-          tone: 'danger', title: 'تعذّر أخذ نسخة احتياطية من بياناتك.',
-          text: 'بعض البيانات المحفوظة تحتاج إلى تنظيف، ولن نكتب فوقها قبل حفظ نسخة منها. بياناتك الأصلية لم تُمَسّ، ولن تُحفظ التغييرات حتى تتوفر مساحة كافية في المتصفح.'
-        });
-      } else if (n.kind === 'unreadable') {
-        addAlert({
-          tone: 'warning', title: 'تعذّرت قراءة البيانات المحفوظة، ولم نغيّرها.',
-          text: 'لم نتمكن من حفظ نسخة احتياطية منها، لذلك تركناها كما هي وتعمل الواجهة الآن ببيانات تجريبية مؤقتة لا تُحفظ. ' +
-            '«استعادة البيانات التجريبية» تحاول حفظ النسخة الاحتياطية أولاً قبل استبدالها.'
-        });
-      } else if (n.kind === 'newer') {
-        addAlert({
-          tone: 'warning', title: 'البيانات المحفوظة من إصدار أحدث من التطبيق.',
-          text: 'صيغة البيانات (الإصدار ' + n.version + ') أحدث من هذه النسخة (الإصدار ' + C.SCHEMA_VERSION + ')، لذلك لم نقرأها ولم نغيّرها. ' +
-            'تعمل الواجهة الآن ببيانات تجريبية مؤقتة لا تُحفظ. افتح الإصدار الأحدث للوصول إلى بياناتك.'
-        });
-      } else if (n.kind === 'dropped') {
-        addAlert({
-          tone: 'warning', title: 'تم تجاهل بعض البيانات.',
-          text: 'وُجد ' + count(n.count, 'record') + ' غير صالحة في التخزين المحلي، ولم تُعرض.' +
-            (n.backupKey ? ' احتفظنا بنسخة من البيانات كما كانت باسم ' + n.backupKey + '.' : '')
-        });
-      } else if (n.kind === 'repaired') {
-        addAlert({
-          tone: 'info', title: 'بعض القيم المحفوظة غير صالحة.',
-          text: 'وُجدت ' + n.count + ' قيمة غير صالحة (مثل مطور غير موجود أو وقت مقدر غير صحيح)، فتُعرض الآن «غير محدد». يمكنك تحديدها من نافذة التعديل.'
-        });
-      }
-    });
   }
 
   /* ================================================================== */
@@ -1147,7 +1096,7 @@
       }));
     }
     return panel({
-      key: 'recent', title: 'آخر تحديثات المهام', desc: 'حسب وقت آخر تعديل محفوظ في هذا المتصفح.',
+      key: 'recent', title: 'آخر تحديثات المهام', desc: 'حسب وقت آخر تعديل.',
       link: h('a', { class: 'text-link nowrap', href: '#/tasks' }, 'كل المهام', icon('arrow-left'))
     }, body);
   }
@@ -1572,7 +1521,7 @@
   }
 
   /** Shared mode needs the server migration that stores task entries. */
-  function endpointsEnabled() { return !shared || !!(Store.features && Store.features.taskEndpoints); }
+  function endpointsEnabled() { return !!(Store.features && Store.features.taskEndpoints); }
 
   /** Who holds an active reservation on this endpoint now (any scope). Display only. */
   function reservationNote(projectId, ep) {
@@ -1877,7 +1826,7 @@
     var t = taskById(taskId);
     if (!t) return;
     var project = projectById(t.projectId);
-    var canReserve = project && project.status !== 'archived' && (!shared || Store.canWrite());
+    var canReserve = project && project.status !== 'archived' && Store.canWrite();
     openDialog({
       title: 'واجهات API — ' + t.title,
       description: (project ? 'المشروع: ' + project.name + ' · ' : '') + count(t.endpoints.length, 'endpoint') + '. الربط بالمهمة لا يعني حجز المسار.',
@@ -2038,7 +1987,7 @@
           var dev = devById(value.assigneeId);
           var n = (value.endpoints || []).length;
           toast(existing ? 'تم حفظ تغييرات المهمة.' : 'تمت إضافة «' + value.title + '» وإسنادها إلى ' + (dev ? dev.name : '') + (n ? ' مع ' + count(n, 'endpoint') : '') + '.');
-          if (shared) Store.refresh();
+          Store.refresh();
         }
 
         wireForm(form, {
@@ -2078,7 +2027,7 @@
             });
             if (!res.ok) return res;
             var saved = Object.assign({ id: newId }, value);
-            if (shared && Store.pending) {
+            if (Store.pending) {
               setBusy(true);
               Store.pending.then(function (stored) { if (stored && dialogOpen) { setBusy(false); done(saved); } });
               return res;
@@ -2115,7 +2064,7 @@
     root.append(h('div', { class: 'callout', style: { 'margin-bottom': '20px' } }, icon('info'),
       h('div', { class: 'callout__body' },
         h('p', null, h('strong', null, 'التوفر يحدده كل عضو بنفسه. '), 'لا يتغير تلقائياً، ولا يعني مهمة معينة، ولا يقيس ساعات العمل أو النشاط.'),
-        h('p', null, shared ? 'الصور الشخصية اختيارية، وتُرفع إلى خادم التطوير ويراها أعضاء الفريق.' : 'الصور الشخصية اختيارية وتُحفظ في هذا المتصفح فقط خلال هذه المرحلة، ولا تُرفع إلى أي خادم.')
+        h('p', null, 'الصور الشخصية اختيارية، وتُرفع إلى خادم الفريق ويراها أعضاء الفريق.')
       )));
     root.append(h('div', { class: 'grid grid--cards' + stagger() }, Store.state.developers.map(memberCard)));
     return root;
@@ -2326,7 +2275,7 @@
       h('div', { class: 'callout__body' },
         h('p', null, h('strong', null, 'كيف يعمل الحجز هنا؟ '),
           'لا يمكن تكرار الحجز نفسه (المشروع + الطريقة + المسار + نطاق العمل) ' + SCOPE + '. يمكن لأكثر من عضو العمل على المسار نفسه بنطاقات عمل مختلفة، وسيظهر تنبيه للتنسيق.'),
-        h('p', null, shared ? 'يتحقق الخادم من ذلك لكل الأشخاص والأجهزة.' : 'هذا التحقق محلي فقط. منع التعارض فعلياً بين الأشخاص والأجهزة يتطلب عملية ذرّية على الخادم مع قيد فريد في قاعدة البيانات.')
+        h('p', null, 'يتحقق الخادم من ذلك لكل الأشخاص والأجهزة.')
       )));
 
     if (!s.projects.length) {
@@ -2419,7 +2368,7 @@
       title: 'تحرير الحجز؟',
       message: [
         r.method + ' ' + r.path + ' — «' + r.scope + '» (' + (dev ? dev.name : '') + ').',
-        'سيبقى الحجز في السجل كمحرَّر، ويمكن للفريق حجز النطاق نفسه من جديد.' + (shared ? '' : ' في النسخة التجريبية لا يوجد تسجيل دخول، لذا تأكد أن صاحب الحجز موافق.')
+        'سيبقى الحجز في السجل كمحرَّر، ويمكن للفريق حجز النطاق نفسه من جديد.'
       ],
       confirmLabel: 'تحرير الحجز', confirmIcon: 'unlock'
     }).then(function (ok) {
@@ -2496,9 +2445,8 @@
             requiredNote(),
             h('div', { class: 'form__grid' },
               field({ name: 'projectId', label: 'المشروع', control: select(projectOptions('اختر المشروع', false), defaultProject) }),
-              field({ name: 'developerId', label: 'العضو المسؤول', control: select(shared
-                ? devOptions('اختر عضو الفريق').filter(function (o) { return Store.isMe(o.value); })
-                : devOptions('اختر عضو الفريق'), shared ? Store.me.id : '') })
+              field({ name: 'developerId', label: 'العضو المسؤول', control: select(
+                devOptions('اختر عضو الفريق').filter(function (o) { return Store.isMe(o.value); }), Store.me.id) })
             ),
             h('div', { class: 'form__pair' }, methodField, pathField),
             preview,
@@ -2560,65 +2508,6 @@
   }
 
   /* ================================================================== */
-  /* About & reset                                                       */
-  /* ================================================================== */
-
-  function openAboutDialog() {
-    if (shared) {
-      toast('مساحة مشتركة على خادم التطوير، للاختبار بحسابات مؤقتة فقط. ليست جاهزة للاستخدام الفعلي.', 'info');
-      return;
-    }
-    openDialog({
-      title: 'عن هذه النسخة التجريبية',
-      dismissOnBackdrop: true,
-      initialFocus: '[data-role=cancel]',
-      build: function (close) {
-        return h('div', null,
-          h('div', { class: 'dialog__body prose' },
-            h('p', null, 'هذه واجهة أولية لمساحة عمل فريق Flutter، لتجربة طريقة العرض والتفاعل قبل بناء الخادم.'),
-            h('h3', null, 'أين تُحفظ البيانات؟'),
-            h('p', null, Store.mode === 'local'
-              ? 'في التخزين المحلي (localStorage) لهذا المتصفح على هذا الجهاز فقط. كل شخص يرى نسخته الخاصة.'
-              : Store.memoryReason === 'unavailable'
-                ? 'في ذاكرة الصفحة فقط، لأن التخزين المحلي غير متاح في هذا المتصفح. ستضيع التغييرات عند التحديث.'
-                : 'في ذاكرة الصفحة فقط مؤقتاً، لأن البيانات المحفوظة في هذا المتصفح لا يمكن قراءتها بهذه النسخة، وقد تركناها دون تغيير. ستضيع التغييرات عند التحديث.'),
-            h('h3', null, 'ما الذي لا توفره هذه النسخة؟'),
-            h('ul', null,
-              h('li', null, 'لا مشاركة للبيانات بين أعضاء الفريق أو بين الأجهزة.'),
-              h('li', null, 'تسجيل الدخول تجربة منفصلة ولا يحمي هذه البيانات؛ أي شخص يستخدم هذا المتصفح يستطيع تعديلها كلها.'),
-              h('li', null, 'لا حالة حضور لحظية؛ التوفر يُحدَّث يدوياً فقط.'),
-              h('li', null, 'لا منع موثوق للتعارض على مسارات الـ API بين الأجهزة؛ ذلك يتطلب عملية ذرّية وقيداً فريداً على الخادم.')
-            ),
-            h('p', null, 'الأسماء والمشاريع والمهام الحالية بيانات نموذجية. يمكنك استعادتها في أي وقت من «استعادة البيانات التجريبية».')
-          ),
-          h('div', { class: 'dialog__foot' },
-            h('button', { type: 'button', class: 'btn btn--primary', 'data-role': 'cancel', onclick: function () { close(false); } }, 'حسناً')
-          )
-        );
-      }
-    });
-  }
-
-  function resetDemo() {
-    confirmDialog({
-      title: 'استعادة البيانات التجريبية؟',
-      message: 'ستُستبدل كل التغييرات في هذا المتصفح (المهام، المشاريع، الحجوزات، الصور، وحالات التوفر) بالبيانات النموذجية الأصلية.',
-      confirmLabel: 'استعادة البيانات', confirmIcon: 'refresh', danger: true
-    }).then(function (ok) {
-      if (!ok) return;
-      var res = Store.reset();
-      if (!res.ok) { notifyError(res.message); return; }
-      ui.taskFilters = { q: '', project: '', assignee: '', status: 'all' };
-      ui.resFilters = { status: 'active', project: '' };
-      ui.projectFilter = 'all';
-      closeNav(false);
-      render();
-      toast('تمت استعادة البيانات التجريبية.' + (res.backupKey ? ' احتفظنا بنسخة من البيانات السابقة باسم ' + res.backupKey + '.' : ''));
-      focusPageTitle();
-    });
-  }
-
-  /* ================================================================== */
   /* Routing & rendering                                                 */
   /* ================================================================== */
 
@@ -2663,10 +2552,8 @@
       console.error(err);
       content = h('div', { class: 'card' }, emptyState({
         icon: 'alert', title: 'حدث خطأ أثناء عرض هذه الصفحة',
-        text: 'قد تكون البيانات المحفوظة غير متوافقة. جرّب إعادة التحميل أو استعادة البيانات التجريبية.',
-        action: h('div', { class: 'row', style: { 'justify-content': 'center' } },
-          h('button', { type: 'button', class: 'btn btn--primary', onclick: function () { location.reload(); } }, icon('refresh'), 'إعادة التحميل'),
-          h('button', { type: 'button', class: 'btn btn--secondary', onclick: resetDemo }, 'استعادة البيانات التجريبية'))
+        text: 'جرّب إعادة تحميل الصفحة.',
+        action: h('button', { type: 'button', class: 'btn btn--primary', onclick: function () { location.reload(); } }, icon('refresh'), 'إعادة التحميل')
       }));
     }
     viewEl.replaceChildren(content);
@@ -2679,7 +2566,7 @@
     }
 
     document.getElementById('pageTitle').textContent = route.title;
-    document.title = route.title + (shared ? ' — مساحة الفريق (خادم التطوير)' : ' — مساحة الفريق (تجريبية)');
+    document.title = route.title + ' — مساحة الفريق';
     $all('.nav__link').forEach(function (a) {
       if (a.getAttribute('data-route') === ui.route) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
@@ -2787,48 +2674,15 @@
     main.scrollIntoView({ block: 'start' });
   });
 
-  document.getElementById('aboutBtn').addEventListener('click', openAboutDialog);
-  document.getElementById('resetBtn').addEventListener('click', resetDemo);
-  document.addEventListener('click', function (e) {
-    var btn = e.target.closest('[data-action]');
-    if (!btn) return;
-    if (btn.getAttribute('data-action') === 'about') openAboutDialog();
-  });
-
-  /* Another tab in the same browser changed the data: reload it. */
-  window.addEventListener('storage', function (e) {
-    if (e.key !== C.STORAGE_KEY || Store.mode !== 'local' || e.newValue === null) return;
-    if (!Store.adopt(e.newValue)) return; // unreadable or newer: saving stays guarded
-    if (!document.querySelector('dialog[open]')) render();
-    toast('تم تحديث البيانات من تبويب آخر في هذا المتصفح.', 'info');
-  });
-
   var todayEl = document.getElementById('todayLabel');
   var nowDate = new Date();
   todayEl.textContent = fmtLongDate.format(nowDate);
   todayEl.setAttribute('datetime', C.toISODate(nowDate));
 
-  /** Labels the page as shared development data instead of the local demo. */
-  function markShared() {
-    $('.demo-chip').lastChild.textContent = ' خادم التطوير';
-    $('.demo-chip').title = 'بيانات مشتركة على مشروع التطوير، للاختبار فقط';
-    $('.demo-banner p').replaceChildren(
-      h('strong', null, 'بيانات اختبار مشتركة: '),
-      'تُحفظ على خادم التطوير ويراها كل من سجّل الدخول. استخدم حسابات مؤقتة وبيانات غير حساسة؛ التطبيق ليس جاهزاً للاستخدام الفعلي.');
-    var refreshBtn = $('.demo-banner .link-btn');
-    refreshBtn.removeAttribute('data-action');
-    refreshBtn.textContent = 'تحديث';
-    refreshBtn.addEventListener('click', function () { Store.refresh(); });
-    $('.storage-note p').textContent = 'البيانات مشتركة ومحفوظة على خادم التطوير.';
-    $('a[href="login.html"] span').textContent = 'الحساب وتسجيل الخروج';
-    document.getElementById('resetBtn').hidden = true;
-  }
-
   function start() {
-    showStoreNotices();
     window.addEventListener('hashchange', function () {
       onRouteChange(false);
-      if (shared) Store.refresh();
+      Store.refresh();
     });
     onRouteChange(true);
   }
@@ -2843,15 +2697,10 @@
         location.replace('login.html');
         return;
       }
-      // Nothing was loaded: the banner must not claim shared data is shown.
-      $('.demo-banner p').replaceChildren(h('strong', null, 'لا توجد بيانات معروضة: '), 'لم تُحمّل بيانات الفريق من الخادم.');
-      $('.storage-note p').textContent = 'لم تُحمّل بيانات من الخادم.';
-      // Do not fall back to the demo on its own: its data would look like the team's.
       if (err && err.kind === 'unavailable') {
         viewEl.replaceChildren(h('div', { class: 'card' }, emptyState({
-          icon: 'info', title: 'مساحة العمل المشتركة غير مفعّلة على الخادم بعد',
-          text: 'تحقّق الخادم من دخولك، لكن بيانات الفريق المشتركة لم تُنشر على خادم التطوير بعد، لذلك لا يُعرض هنا شيء على أنه مشترك. يمكنك فتح النسخة التجريبية المحلية: بياناتها نموذجية ومحفوظة في هذا المتصفح فقط، ولا يحميها تسجيل الدخول.',
-          action: h('a', { class: 'btn btn--primary', href: 'index.html?local=1#/dashboard' }, 'فتح النسخة التجريبية المحلية')
+          icon: 'info', title: 'مساحة العمل غير مفعّلة على الخادم بعد',
+          text: 'تحقّق الخادم من دخولك، لكن بيانات الفريق لم تُنشر على الخادم بعد. تواصل مع مسؤول الفريق.'
         })));
         return;
       }
@@ -2862,11 +2711,5 @@
     });
   }
 
-  if (shared) {
-    markShared();
-    startShared();
-  } else {
-    Store.init();
-    start();
-  }
+  startShared();
 })();

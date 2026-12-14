@@ -6,7 +6,8 @@ const assert = require('node:assert/strict');
 const C = require('../js/core.js');
 
 const NOW = new Date(2026, 11, 12, 10, 0, 0); // 12 Dec 2026, local time
-const seed = () => C.createSeed(NOW);
+const { createSeed } = require('./support/sample-data.js');
+const seed = () => createSeed(NOW);
 
 test('seed: four Flutter developers, no team lead marked', () => {
   const s = seed();
@@ -16,7 +17,6 @@ test('seed: four Flutter developers, no team lead marked', () => {
   assert.equal(mohammed.name, 'محمد شنعيف');
   s.developers.forEach((d) => assert.equal(d.role, 'تطوير Flutter'));
   assert.equal(s.projects.length, 3);
-  assert.ok(s.isDemo);
   // No personal contact data or photos in sample data.
   s.developers.forEach((d) => { assert.equal(d.telegram, ''); assert.equal(d.photo, ''); });
 });

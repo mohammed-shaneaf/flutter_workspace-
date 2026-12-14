@@ -32,7 +32,6 @@
   var welcome = $('welcome');
   var sessionMeta = $('sessionMeta');
   var memberList = $('memberList');
-  var demoLink = $('demoLink');
   var configNote = $('authConfig');
 
   var logoutPending = false;
@@ -110,7 +109,6 @@
     signedIn.hidden = state !== 'signed-in';
     retryBox.hidden = state !== 'retry';
     checking.hidden = state !== 'checking';
-    demoLink.hidden = state !== 'signed-out';
     memberList.replaceChildren(); // protected data is shown only for a confirmed session
     welcome.textContent = '';
     sessionMeta.textContent = '';

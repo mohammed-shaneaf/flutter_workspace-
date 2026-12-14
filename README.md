@@ -6,9 +6,9 @@ backup developer for each project, which project each task belongs to,
 estimated completion dates and estimated effort, blocked tasks, who is working on which
 API endpoint, and where the team lead needs to follow up.
 
-> **This is a demonstration build.** All data is sample data stored in the
-> current browser's `localStorage`. There is no server, no login, and no data
-> sharing between people or devices. See [Limitations](#4-current-limitations).
+> **Sign-in required.** The workspace has no local or sample-data mode. Opening
+> `index.html` without a session redirects to `login.html`; after signing in with
+> a member code, every screen shows the team's shared data from Supabase.
 
 The interface is in Arabic with a right-to-left layout.
 
@@ -112,91 +112,15 @@ edit such a record, the missing field is optional (marked «اختياري»), s
 can add it now or later. Changing a task's status, or any other field, never
 adds a made-up estimate.
 
-## 3. How demo data is stored
+## 3. Where data is stored
 
-- All data lives under one `localStorage` key: `team-workspace-demo:v1`.
-- On first load, the app writes sample data (four developers, three generic
-  projects, sample tasks and reservations). Sample dates are relative to the
-  first load, so "overdue" and "due soon" examples stay meaningful.
-- Every change is validated and then saved straight away, so changes survive a
-  page refresh.
-- When stored data is read back, it is validated again. Loading never
-  rewrites storage: the cleaned-up form is saved only with your next change.
-  - Invalid records are dropped, and the app reports how many. Before anything
-    is lost, a copy of the data as it was is kept under
-    `team-workspace-demo:v1:before-cleanup-backup`. The same applies when a
-    stored value would be changed (for example an unknown assignee). If the
-    backup cannot be written and read back (for example on a full quota),
-    **nothing is saved** and the original stays as it is; every later save
-    retries the backup first.
-  - An invalid role or estimate (for example a developer ID that no longer
-    exists, or the same person in both roles) is cleared to «غير محدد», and
-    the app says so. It is never guessed.
-  - **Data saved by a newer version** (a schema version above this app's) is
-    left exactly as it is. The app runs on temporary sample data that is not
-    saved, and explains why. Only an explicit «استعادة البيانات التجريبية»
-    replaces it, after copying it to
-    `team-workspace-demo:v1:newer-version-backup`.
-  - **Unreadable data** (not JSON, or not recognisable) is first copied to
-    `team-workspace-demo:v1:corrupt-backup`, and the copy is read back to
-    confirm it. Only then is it replaced with sample data. If the backup
-    cannot be written, the original is left untouched and the app runs on
-    temporary data instead.
-  - An existing, different backup is never overwritten: a timestamped key
-    is used instead.
-
-**Data compatibility for roles and estimates (no migration needed).** The new
-fields are additive and optional, so the schema version stays `1` and the
-storage key stays `team-workspace-demo:v1`:
-
-| Record | New field | Value when not set |
-|---|---|---|
-| project | `primaryDeveloperId`, `backupDeveloperId` (developer IDs) | `null` |
-| task | `estimateMinutes` (whole minutes, multiple of 15, 15–12000) | `null` |
-
-Data saved by the previous version loads unchanged. All projects, tasks,
-statuses, blockers, team profiles, photos, Telegram usernames, availability
-and reservations are kept, and the new fields read as `null`. You don't need
-to clear `localStorage`. Fresh sample data (first run, or after a reset)
-includes example roles and estimates. Saved data never gets them
-automatically. One caveat: if you open data saved by this version in the
-*previous* build, that build ignores the new fields and drops them on its
-next save.
-- If `localStorage` is unavailable (for example in some private browsing
-  modes), the app still runs from memory and shows a warning that changes will
-  be lost.
-- Profile photos must be PNG, JPEG or WebP and at most 2 MB. They are decoded
-  in the browser, cropped to a 192 × 192 square, re-encoded, and stored as a
-  small data URL in `localStorage`. SVG is not accepted.
-- **Reset:** use **"استعادة البيانات التجريبية"** in the sidebar to restore the
-  sample data.
-
-Files:
-
-```
-index.html          App shell, navigation, icon sprite
-styles.css          Design tokens (colours, type scale, spacing, motion) and all styles
-fonts/ibm-plex-sans-arabic/
-                    IBM Plex Sans Arabic WOFF2 (400, 500, 600, 700) + LICENSE.txt (SIL OFL 1.1)
-app.js              Rendering, routing, dialogs, forms, storage wiring
-js/core.js          Pure data logic: seed data, validation, derived stats (also used by tests)
-js/store.js         Loading, backups and saving of the localStorage data
-tests/core.test.js  Node unit tests for js/core.js
-tests/roles-estimates.test.js
-                    Tests for project roles, task estimates and loading older data
-login.html, css/login.css, js/login-page.js, js/auth-client.js, js/supabase-config.js
-                    Login page and client (see "Backend milestone 1" and section 8)
-supabase/           Supabase project: config.toml and migrations
-tests/auth-db.test.js, tests/auth-network-allowance.test.js, tests/support/
-                    Auth tests against a throwaway local Postgres
-tests/auth-client.test.js
-                    Login client tests (mocked network)
-tests/task-endpoints.test.js, tests/task-endpoints-db.test.js
-                    API entries of a task: local demo and shared backend
-scripts/auth-smoke-hosted.mjs
-                    Smoke test for the development project (opt-in)
-PRODUCT_BRIEF.md    Product brief (unchanged)
-```
+All workspace data (team, projects, tasks, availability, API reservations)
+lives in the Supabase project configured in `js/supabase-config.js`. The
+browser keeps only the session token (in `sessionStorage`, this tab only) and
+an optional device token (in `localStorage`, which grants no access). There is
+no sample data and no offline/local mode; the earlier local demo
+(`js/store.js`, `team-workspace-demo:v1`) was removed. Sample data now exists
+only as a test fixture in `tests/support/sample-data.js`.
 
 ## 4. Current limitations
 
@@ -478,7 +402,7 @@ page is left, and is never logged.
 | Expired, revoked, replaced code, disabled member | Server answers `not_authenticated`: token dropped, «انتهت الجلسة» notice. |
 | «تسجيل الخروج» succeeds | Session revoked on the server; green notice says the server confirmed it. |
 | «تسجيل الخروج» cannot reach the server | Stays signed in and says the session is still valid. «إزالة الجلسة من هذا المتصفح فقط» then removes it locally, with a warning that the server did **not** revoke it (it expires within 12 hours, or replace the member's code to end it now). |
-| Workspace backend not deployed (`tw_workspace` missing) | Honest message, banner corrected, and a link to the local demo (`index.html?local=1`), still labelled as local demo data. |
+| Workspace backend not deployed (`tw_workspace` missing) | Honest "not enabled on the server yet" message; no data is shown. |
 
 **Why `sessionStorage`.** The session token lives in this tab only and
 disappears when the tab closes, so a shared computer does not stay signed in.

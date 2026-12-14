@@ -1,9 +1,8 @@
 /*
- * Team Workspace — shared data from the development backend (no DOM access).
+ * Team Workspace — the team's shared data on the server (no DOM access).
  *
- * Offers app.js the same shape as the local demo store (state, mode, commit),
- * so the screens render either one. It never reads or writes the demo data in
- * localStorage. The server authorises every operation; the `can…` helpers here
+ * Gives app.js the workspace state and a commit() to change it. The server
+ * authorises every operation; the `can…` helpers here
  * only decide which controls are worth showing.
  *
  * A change is shown at once and then sent. If the server refuses it, the
@@ -113,7 +112,7 @@
     var confirmed = null; // the last state the server is known to hold
 
     var store = {
-      state: { version: 1, isDemo: false, developers: [], projects: [], tasks: [], reservations: [] },
+      state: { version: 1, developers: [], projects: [], tasks: [], reservations: [] },
       me: null,
       mode: 'shared',
       memoryReason: '',
@@ -139,7 +138,7 @@
           store.features = { taskEndpoints: !!(ws.features && ws.features.taskEndpoints) };
           store.me = ws.me;
           store.state = {
-            version: 1, isDemo: false,
+            version: 1,
             developers: ws.developers, projects: ws.projects, tasks: ws.tasks, reservations: ws.reservations
           };
           confirmed = store.state;
