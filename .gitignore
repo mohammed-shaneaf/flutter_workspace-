@@ -3,3 +3,6 @@
 .env.*
 !.env.example
 *.local
+
+# Vercel CLI link (project and org ids) for this machine
+.vercel

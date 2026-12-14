@@ -646,3 +646,24 @@ see section 8) → `20261213235900_task_endpoints.sql`.
 storage, compatibility) and `tests/task-endpoints-db.test.js` (server
 validation, atomic saves, authorisation, another session reading after
 reload, concurrent duplicate reservations) run with `node --test tests/*.test.js`.
+
+
+## 10. Vercel preview (development backend)
+
+The site is static, so Vercel serves the files as they are (no build step).
+
+- **What is uploaded:** `.vercelignore` is an allowlist. Only `index.html`,
+  `login.html`, `app.js`, `styles.css`, `css/`, `js/`, `fonts/` and
+  `vercel.json` leave this machine. Migrations, `supabase/.temp` (CLI state),
+  tests, scripts, docs and local env files are never uploaded. Add any new
+  website file or folder to the allowlist.
+- **Backend:** `js/supabase-config.js` holds only the project URL and the
+  publishable key of team-workspace-dev, and the pages' Content Security
+  Policy allows connections to that project alone.
+- **Headers** (`vercel.json`): no framing, `nosniff`, no referrer, no
+  indexing, and `no-cache` on HTML/JS/CSS so a new deployment is picked up.
+- **Deploy a preview** (never production while this is a test build):
+  `npx vercel@latest deploy` from the repository root. Without `--prod` the
+  result is a Preview deployment.
+- The login's per-network allowance is unaffected: browsers call Supabase
+  directly, so `cf-connecting-ip` is still the visitor's own address.

@@ -1,0 +1,12 @@
+# Vercel uploads ONLY the website files listed here. Everything else (database
+# migrations, Supabase CLI state such as supabase/.temp, tests, scripts, docs,
+# git data, local env files) stays on this machine.
+/*
+!/index.html
+!/login.html
+!/app.js
+!/styles.css
+!/css
+!/js
+!/fonts
+!/vercel.json
