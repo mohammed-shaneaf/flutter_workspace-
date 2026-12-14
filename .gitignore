@@ -1,0 +1,5 @@
+# Local secrets: database URLs, secret keys and test credentials never go in git.
+.env
+.env.*
+!.env.example
+*.local
