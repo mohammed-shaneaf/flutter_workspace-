@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Only the development project's API may be contacted from this page. -->
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src https://puxzezsefkbhbyjecbfm.supabase.co; base-uri 'none'; form-action 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#102451">
+  <title>تسجيل الدخول — مساحة الفريق</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23102451'/%3E%3Cpath d='M17 5h6L13 15H7Zm-10 12h6l10 10h-6Z' fill='%234f7bff'/%3E%3Cpath d='m23 13 3 3-3 3-3-3Z' fill='%23d9e4ff'/%3E%3C/svg%3E">
+  <link rel="preload" href="fonts/ibm-plex-sans-arabic/IBMPlexSansArabic-Regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="css/login.css">
+  <script src="js/supabase-config.js" defer></script>
+  <script src="js/auth-client.js" defer></script>
+  <script src="js/login-page.js" defer></script>
+</head>
+<body class="lg-body">
+  <main class="lg" id="main">
+    <section class="lg__intro" aria-label="مساحة الفريق">
+      <svg class="lg-mark" viewBox="0 0 120 120" aria-hidden="true" focusable="false">
+        <!-- An original angular mark: two blue shards form a chevron, a small
+             diamond marks the cursor, and code brackets frame it. -->
+        <path class="lg-mark__bracket lg-mark__bracket--start" d="M22 30c-7 0-9 4-9 10v9c0 5-2 8-6 11 4 3 6 6 6 11v9c0 6 2 10 9 10"/>
+        <path class="lg-mark__bracket lg-mark__bracket--end" d="M98 30c7 0 9 4 9 10v9c0 5 2 8 6 11-4 3-6 6-6 11v9c0 6-2 10-9 10"/>
+        <polygon class="lg-mark__shard lg-mark__shard--top" points="60,22 82,22 52,58 30,58"/>
+        <polygon class="lg-mark__shard lg-mark__shard--bottom" points="30,62 52,62 82,98 60,98"/>
+        <polygon class="lg-mark__shard lg-mark__shard--dot" points="80,48 92,60 80,72 68,60"/>
+      </svg>
+      <div class="lg__brand">
+        <p class="lg__eyebrow">فريق تطوير Flutter</p>
+        <p class="lg__name">مساحة الفريق</p>
+        <p class="lg__tagline">المهام، والتوفّر، وحجوزات واجهات الـ API لفريقك في مكان واحد.</p>
+      </div>
+      <pre class="lg__code" dir="ltr" aria-hidden="true"><code><span class="tok-k">TeamWorkspace</span>(
+  child: <span class="tok-k">SignIn</span>(code: <span class="tok-s">'••••'</span>),
+);</code></pre>
+    </section>
+
+    <section class="lg__panel" aria-labelledby="authTitle">
+      <div class="lg__head">
+        <h1 class="lg__title" id="authTitle">تسجيل الدخول</h1>
+        <span class="lg__env">خادم التطوير</span>
+      </div>
+
+      <div class="callout callout--warning" id="authConfig" hidden role="status"></div>
+      <p class="callout lg__notice" id="notice" role="status" hidden></p>
+
+      <div class="lg__checking" id="checking" role="status" hidden>
+        <span class="spinner spinner--sm" aria-hidden="true"></span>
+        <span>جارٍ التحقق من جلستك مع الخادم…</span>
+      </div>
+
+      <form class="lg__form" id="loginForm" novalidate hidden>
+        <p class="lg__lead">أدخل رمز الدخول الخاص بك. لكل عضو رمز سرّي ثابت من 16 رقماً.</p>
+        <div class="field" data-field="code">
+          <label class="field__label" for="code">رمز الدخول</label>
+          <div class="lg-code">
+            <input class="input lg-code__input" id="code" name="code" type="password"
+                   inputmode="numeric" autocomplete="current-password" enterkeyhint="go"
+                   autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="64" dir="ltr"
+                   aria-describedby="codeCount codeHint codeError" required>
+            <button type="button" class="lg-code__toggle" id="toggleCode" aria-pressed="false" aria-controls="code">
+              <svg class="lg-code__eye" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>
+                <path class="lg-code__slash" d="M4 4l16 16"/>
+              </svg>
+              <span id="toggleLabel">إظهار</span>
+            </button>
+          </div>
+          <div class="lg-ticks" dir="ltr" aria-hidden="true" id="ticks"></div>
+          <p class="lg__count" id="codeCount">0 من 16 رقماً</p>
+          <p class="field__error" id="codeError" role="alert"></p>
+          <p class="field__hint lg__hint" id="codeHint">يمكنك لصق الرمز أو كتابته بمسافات أو بالأرقام العربية.</p>
+        </div>
+        <button type="submit" class="btn btn--primary btn--block lg__submit" id="loginBtn">
+          <span class="spinner spinner--sm" id="loginSpinner" aria-hidden="true" hidden></span>
+          <span id="loginLabel">دخول</span>
+        </button>
+        <p class="sr-only" id="loginStatus" role="status"></p>
+        <div class="lg__forgot">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
+          <p><strong>نسيت رمزك؟</strong> لا توجد صفحة لاستعادته. اطلب من قائد الفريق رمزاً جديداً؛ عندها يتوقف الرمز القديم وتنتهي كل جلساته.</p>
+        </div>
+      </form>
+
+      <div class="lg__state" id="retry" hidden>
+        <p class="callout callout--warning" role="alert" id="retryMessage"></p>
+        <button type="button" class="btn btn--primary btn--block" id="retryBtn">إعادة المحاولة</button>
+        <button type="button" class="btn btn--secondary btn--block" id="forgetBtn">إزالة الجلسة من هذا المتصفح فقط</button>
+        <p class="field__hint" id="forgetHint">لا تُلغي هذه الإزالة الجلسة على الخادم.</p>
+      </div>
+
+      <div class="lg__state" id="signedIn" hidden>
+        <div class="lg__success" role="status">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path class="lg__check" d="m8 12.5 2.5 2.5L16 9.5"/></svg>
+          <p id="welcome"></p>
+        </div>
+        <p class="lg__meta" id="sessionMeta"></p>
+        <a class="btn btn--primary btn--block" href="index.html#/dashboard" id="continueLink">متابعة إلى مساحة العمل</a>
+        <button type="button" class="btn btn--secondary btn--block" id="logoutBtn">تسجيل الخروج</button>
+        <details class="lg__members">
+          <summary>أعضاء الفريق (بيانات محمية)</summary>
+          <ul id="memberList"></ul>
+        </details>
+      </div>
+
+      <p class="lg__foot" id="demoLink" hidden>
+        <a class="text-link" href="index.html">فتح النسخة التجريبية المحلية</a>
+        <span>بيانات نموذجية في هذا المتصفح فقط، غير مشتركة ولا يحميها تسجيل الدخول.</span>
+      </p>
+    </section>
+  </main>
+</body>
+</html>

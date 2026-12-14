@@ -4,18 +4,21 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+        content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; connect-src https://puxzezsefkbhbyjecbfm.supabase.co; base-uri 'none'; form-action 'none'; object-src 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="color-scheme" content="light">
   <meta name="theme-color" content="#102451">
   <meta name="description" content="مساحة عمل تجريبية لفريق Flutter: التوفر، المشاريع، المهام، وتنسيق العمل على واجهات الـ API.">
   <title>مساحة الفريق — نسخة تجريبية</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%233C65E8'/%3E%3Cpath d='M16 7 7 11.5l9 4.5 9-4.5L16 7Zm-9 9.5 9 4.5 9-4.5M7 21l9 4.5 9-4.5' fill='none' stroke='white' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Arabic:wght@400;500;600;700&display=swap">
+  <!-- IBM Plex Sans Arabic is self-hosted (see fonts/ibm-plex-sans-arabic/LICENSE.txt). -->
+  <link rel="preload" href="fonts/ibm-plex-sans-arabic/IBMPlexSansArabic-Regular.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="styles.css">
   <script src="js/core.js" defer></script>
+  <script src="js/store.js" defer></script>
+  <script src="js/supabase-config.js" defer></script>
+  <script src="js/auth-client.js" defer></script>
+  <script src="js/shared-store.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -39,6 +42,7 @@
       <symbol id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
       <symbol id="i-circle-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></symbol>
       <symbol id="i-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></symbol>
+      <symbol id="i-timer" viewBox="0 0 24 24"><path d="M10 2h4"/><path d="m12 14 3-3"/><circle cx="12" cy="14" r="8"/></symbol>
       <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
       <symbol id="i-octagon-alert" viewBox="0 0 24 24"><path d="M7.86 2h8.28L22 7.86v8.28L16.14 22H7.86L2 16.14V7.86Z"/><path d="M12 8v4"/><path d="M12 16h.01"/></symbol>
       <symbol id="i-zap" viewBox="0 0 24 24"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></symbol>
@@ -94,6 +98,10 @@
           <svg class="icon" aria-hidden="true"><use href="#i-database"></use></svg>
           <p>البيانات تجريبية ومحفوظة في هذا المتصفح فقط.</p>
         </div>
+        <a class="btn btn--ghost-dark btn--block" href="login.html">
+          <svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg>
+          <span>تسجيل الدخول (تجريبي)</span>
+        </a>
         <button type="button" class="btn btn--ghost-dark btn--block" id="aboutBtn">
           <svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg>
           <span>عن النسخة التجريبية</span>
@@ -130,7 +138,7 @@
           <svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg>
           <p>
             <strong>نسخة تجريبية:</strong>
-            البيانات نموذجية ومحفوظة في هذا المتصفح فقط. لا يوجد تسجيل دخول، ولا مشاركة بين الأشخاص أو الأجهزة، ولا تحديث لحظي.
+            كل أقسام هذه اللوحة (المشاريع والمهام والفريق والتوفر وواجهات الـ API) بيانات نموذجية محفوظة في هذا المتصفح فقط. تسجيل الدخول تجربة منفصلة لا تحمي هذه البيانات ولا تشاركها بعد.
           </p>
           <button type="button" class="link-btn" data-action="about">التفاصيل</button>
         </div>

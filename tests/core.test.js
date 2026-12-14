@@ -8,13 +8,13 @@ const C = require('../js/core.js');
 const NOW = new Date(2026, 11, 12, 10, 0, 0); // 12 Dec 2026, local time
 const seed = () => C.createSeed(NOW);
 
-test('seed: four developers, Mohammed is a developer and the team lead', () => {
+test('seed: four Flutter developers, no team lead marked', () => {
   const s = seed();
   assert.equal(s.developers.length, 4);
-  const leads = s.developers.filter((d) => d.isLead);
-  assert.equal(leads.length, 1);
-  assert.equal(leads[0].id, 'dev-mohammed');
-  assert.match(leads[0].role, /Flutter/);
+  assert.equal(s.developers.filter((d) => d.isLead).length, 0);
+  const mohammed = s.developers.find((d) => d.id === 'dev-mohammed');
+  assert.equal(mohammed.name, 'محمد شنعيف');
+  s.developers.forEach((d) => assert.equal(d.role, 'تطوير Flutter'));
   assert.equal(s.projects.length, 3);
   assert.ok(s.isDemo);
   // No personal contact data or photos in sample data.
@@ -59,7 +59,7 @@ test('availability never implies a task: current task comes from task status onl
 
 test('task validation: required fields, past due dates, blocker rules', () => {
   const s = seed();
-  const base = { title: 'شاشة جديدة', projectId: 'prj-admin', assigneeId: 'dev-hamza', due: C.addDays(C.toISODate(NOW), 2), status: 'todo' };
+  const base = { title: 'شاشة جديدة', projectId: 'prj-admin', assigneeId: 'dev-hamza', due: C.addDays(C.toISODate(NOW), 2), status: 'todo', estimate: '2' };
   assert.ok(C.validateTask(base, s, { now: NOW }).ok);
 
   const missing = C.validateTask({ status: 'todo' }, s, { now: NOW });
@@ -159,9 +159,10 @@ test('telegram usernames are parsed strictly and produce safe t.me links', () =>
 
 test('project names must be unique (case-insensitive)', () => {
   const s = seed();
-  assert.ok(C.validateProject({ name: 'تطبيق العملاء', status: 'active' }, s).errors.name);
-  assert.ok(C.validateProject({ name: 'تطبيق العملاء', status: 'active' }, s, { editingId: 'prj-customer' }).ok);
-  assert.ok(C.validateProject({ name: 'Project X', status: 'active' }, s).ok);
+  const roles = { primaryDeveloperId: 'dev-hadel', backupDeveloperId: 'dev-marwa' };
+  assert.ok(C.validateProject({ name: 'تطبيق العملاء', status: 'active', ...roles }, s).errors.name);
+  assert.ok(C.validateProject({ name: 'تطبيق العملاء', status: 'active', ...roles }, s, { editingId: 'prj-customer' }).ok);
+  assert.ok(C.validateProject({ name: 'Project X', status: 'active', ...roles }, s).ok);
 });
 
 test('cleanText strips control and bidi-override characters', () => {

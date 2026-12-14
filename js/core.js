@@ -61,9 +61,25 @@
     projectDescription: [0, 300],
     path: [2, 200],
     scope: [3, 120],
+    // API entries linked to one task (see validateTaskEndpoints). The note is
+    // one line describing the work needed on that endpoint for this task.
+    endpointNote: [0, 300],
+    taskEndpoints: 50,
     devName: [2, 40],
     devRole: [2, 60],
     photoDataUrl: 250000
+  };
+
+  /**
+   * Estimated effort for a task. Entered in hours (quarter-hour steps) and
+   * stored as whole minutes in `task.estimateMinutes`; null means "not set".
+   * This is a planning estimate only: it is not tracked time and is never
+   * converted into a completion date.
+   */
+  var ESTIMATE = {
+    stepMinutes: 15,
+    maxHours: 200,
+    maxMinutes: 200 * 60
   };
 
   var QUOTES = [
@@ -162,6 +178,70 @@
   function isPlainObject(v) { return v !== null && typeof v === 'object' && !Array.isArray(v); }
 
   /* ------------------------------------------------------------------ */
+  /* Estimated effort                                                    */
+  /* ------------------------------------------------------------------ */
+
+  /** Arabic-Indic / Persian digits → ASCII; Arabic decimal separator or comma → ".". */
+  function toLatinNumber(s) {
+    return String(s)
+      .replace(/[٠-٩]/g, function (d) { return String(d.charCodeAt(0) - 0x0660); })
+      .replace(/[۰-۹]/g, function (d) { return String(d.charCodeAt(0) - 0x06F0); })
+      .replace(/[٫,،]/g, '.');
+  }
+
+  function isValidEstimateMinutes(v) {
+    return typeof v === 'number' && Number.isInteger(v) && v >= ESTIMATE.stepMinutes &&
+      v <= ESTIMATE.maxMinutes && v % ESTIMATE.stepMinutes === 0;
+  }
+
+  /**
+   * Parses an estimate typed in hours ("1.5", "0.25", "١٫٥", 2).
+   * @returns {{ minutes: number|null, empty: boolean, error: string }}
+   */
+  function parseEstimateHours(input) {
+    var s = typeof input === 'number' ? String(input) : toLatinNumber(cleanText(input)).replace(/\s+/g, '');
+    if (!s) return { minutes: null, empty: true, error: '' };
+    var invalid = 'أدخل الوقت المقدر بالساعات كرقم، مثل 0.5 أو 1.5 أو 3.';
+    if (/^-\d/.test(s)) return { minutes: null, empty: false, error: 'يجب أن يكون الوقت المقدر أكبر من صفر.' };
+    if (s.length > 12 || !/^(\d+(\.\d*)?|\.\d+)$/.test(s)) return { minutes: null, empty: false, error: invalid };
+    var hours = Number(s);
+    if (!isFinite(hours)) return { minutes: null, empty: false, error: invalid };
+    if (hours <= 0) return { minutes: null, empty: false, error: 'يجب أن يكون الوقت المقدر أكبر من صفر.' };
+    if (hours > ESTIMATE.maxHours) {
+      return { minutes: null, empty: false, error: 'الوقت المقدر لا يمكن أن يتجاوز ' + ESTIMATE.maxHours + ' ساعة. قسّم العمل الأكبر إلى مهام أصغر.' };
+    }
+    var minutes = hours * 60;
+    var rounded = Math.round(minutes / ESTIMATE.stepMinutes) * ESTIMATE.stepMinutes;
+    if (Math.abs(minutes - rounded) > 1e-6 || rounded === 0) {
+      return { minutes: null, empty: false, error: 'استخدم أرباع الساعة: 0.25 (15 دقيقة)، 0.5، 0.75، 1، 1.5 وهكذا.' };
+    }
+    return { minutes: rounded, empty: false, error: '' };
+  }
+
+  /** Minutes → hours text for the form input ("1.5"); '' when not set. */
+  function estimateToHours(minutes) {
+    if (!isValidEstimateMinutes(minutes)) return '';
+    return String(Math.round((minutes / 60) * 100) / 100);
+  }
+
+  function hoursPhrase(h) {
+    if (h === 1) return 'ساعة';
+    if (h === 2) return 'ساعتان';
+    if (h >= 3 && h <= 10) return h + ' ساعات';
+    return h + ' ساعة';
+  }
+
+  /** Readable Arabic duration, e.g. "ساعة و30 دقيقة", "3 ساعات". Null → "غير محدد". */
+  function formatEstimate(minutes) {
+    if (!isValidEstimateMinutes(minutes)) return 'غير محدد';
+    var h = Math.floor(minutes / 60);
+    var m = minutes % 60;
+    if (!h) return m + ' دقيقة';
+    if (!m) return hoursPhrase(h);
+    return hoursPhrase(h) + ' و' + m + ' دقيقة';
+  }
+
+  /* ------------------------------------------------------------------ */
   /* Seed (demonstration) data                                           */
   /* ------------------------------------------------------------------ */
 
@@ -171,22 +251,32 @@
     var iso = function (minutesAgo) { return new Date(now.getTime() - minutesAgo * 60000).toISOString(); };
 
     var developers = [
-      { id: 'dev-mohammed', name: 'محمد شنيف', role: 'تطوير Flutter · قيادة الفريق', isLead: true, availability: 'focused', availabilityUpdatedAt: iso(25), telegram: '', photo: '' },
+      { id: 'dev-mohammed', name: 'محمد شنعيف', role: 'تطوير Flutter', isLead: false, availability: 'focused', availabilityUpdatedAt: iso(25), telegram: '', photo: '' },
       { id: 'dev-hadel', name: 'هديل', role: 'تطوير Flutter', isLead: false, availability: 'available', availabilityUpdatedAt: iso(70), telegram: '', photo: '' },
       { id: 'dev-marwa', name: 'مروة', role: 'تطوير Flutter', isLead: false, availability: 'focused', availabilityUpdatedAt: iso(140), telegram: '', photo: '' },
       { id: 'dev-hamza', name: 'حمزة', role: 'تطوير Flutter', isLead: false, availability: 'away', availabilityUpdatedAt: iso(40), telegram: '', photo: '' }
     ];
 
+    // Sample responsibility roles. These exist only in fresh sample data;
+    // previously saved projects are never given roles automatically.
     var projects = [
-      { id: 'prj-customer', name: 'تطبيق العملاء', description: 'تطبيق Flutter للعملاء: التسجيل، الطلبات، والإشعارات.', status: 'active', createdAt: iso(60 * 24 * 40) },
-      { id: 'prj-admin', name: 'لوحة الإدارة', description: 'تطبيق Flutter Web لإدارة المحتوى والتقارير.', status: 'active', createdAt: iso(60 * 24 * 30) },
-      { id: 'prj-courier', name: 'تطبيق المندوبين', description: 'تطبيق ميداني لاستلام الطلبات وتسجيل التسليم.', status: 'active', createdAt: iso(60 * 24 * 20) }
+      { id: 'prj-customer', name: 'تطبيق العملاء', description: 'تطبيق Flutter للعملاء: التسجيل، الطلبات، والإشعارات.', status: 'active', createdAt: iso(60 * 24 * 40), primaryDeveloperId: 'dev-hadel', backupDeveloperId: 'dev-marwa' },
+      { id: 'prj-admin', name: 'لوحة الإدارة', description: 'تطبيق Flutter Web لإدارة المحتوى والتقارير.', status: 'active', createdAt: iso(60 * 24 * 30), primaryDeveloperId: 'dev-marwa', backupDeveloperId: 'dev-hamza' },
+      { id: 'prj-courier', name: 'تطبيق المندوبين', description: 'تطبيق ميداني لاستلام الطلبات وتسجيل التسليم.', status: 'active', createdAt: iso(60 * 24 * 20), primaryDeveloperId: 'dev-hamza', backupDeveloperId: 'dev-mohammed' }
     ];
+
+    // Sample estimates in minutes (planning estimates, not tracked time).
+    var ESTIMATES = {
+      'tsk-otp': 360, 'tsk-cart': 240, 'tsk-push': 180, 'tsk-pay-tests': 90, 'tsk-sales': 300,
+      'tsk-pdf': 150, 'tsk-roles': 120, 'tsk-orders-ui': 270, 'tsk-delivery-api': 105, 'tsk-map': 480
+    };
 
     function task(id, projectId, assigneeId, status, title, dueOffset, updatedMinutesAgo, extra) {
       var t = {
         id: id, projectId: projectId, assigneeId: assigneeId, status: status, title: title,
         description: '', blocker: '', due: addDays(today, dueOffset),
+        estimateMinutes: hasKey(ESTIMATES, id) ? ESTIMATES[id] : null,
+        endpoints: [],
         createdAt: iso(updatedMinutesAgo + 60 * 24 * 3), updatedAt: iso(updatedMinutesAgo)
       };
       if (extra) for (var k in extra) if (hasKey(extra, k)) t[k] = extra[k];
@@ -253,12 +343,24 @@
    * Validates data read from storage. Unknown fields are dropped, invalid
    * records are skipped, and references to missing records are repaired or
    * removed. Throws if the payload is not recognisable at all.
+   *
+   * Optional fields added after the first release (project roles, task
+   * estimates) may be absent in older saved data: they load as null
+   * ("not set") and are never filled in with made-up values. Present but
+   * invalid values are also cleared to null and counted in `repaired`.
    */
   function sanitizeState(raw) {
     if (!isPlainObject(raw) || raw.version !== SCHEMA_VERSION) {
       throw new Error('Unrecognised or incompatible stored data.');
     }
     var dropped = 0;
+    var repaired = 0;
+    function optionalDevRef(value) {
+      if (value === undefined || value === null || value === '') return null;
+      if (typeof value === 'string' && byId(developers, value)) return value;
+      repaired++;
+      return null;
+    }
     var seenIds = {};
     function okId(id) {
       if (typeof id !== 'string' || !ID_RE.test(id) || seenIds[id]) return false;
@@ -289,12 +391,18 @@
       if (!isPlainObject(p) || !okId(p.id)) { dropped++; return; }
       var name = str(p.name, LIMITS.projectName[1]);
       if (Array.from(name).length < LIMITS.projectName[0]) { dropped++; return; }
+      var primary = optionalDevRef(p.primaryDeveloperId);
+      var backup = optionalDevRef(p.backupDeveloperId);
+      // One person cannot hold both roles: keep the primary, clear the backup.
+      if (primary && backup === primary) { backup = null; repaired++; }
       projects.push({
         id: p.id,
         name: name,
         description: str(p.description, LIMITS.projectDescription[1], true),
         status: hasKey(PROJECT_STATUS, p.status) ? p.status : 'active',
-        createdAt: isValidTimestamp(p.createdAt) ? p.createdAt : new Date(0).toISOString()
+        createdAt: isValidTimestamp(p.createdAt) ? p.createdAt : new Date(0).toISOString(),
+        primaryDeveloperId: primary,
+        backupDeveloperId: backup
       });
     });
 
@@ -307,6 +415,12 @@
       var blocker = status === 'blocked' ? str(t.blocker, LIMITS.blocker[1], true) : '';
       if (status === 'blocked' && !blocker) blocker = 'لم يُذكر سبب التعثر.';
       var created = isValidTimestamp(t.createdAt) ? t.createdAt : new Date(0).toISOString();
+      var estimate = null;
+      if (isValidEstimateMinutes(t.estimateMinutes)) estimate = t.estimateMinutes;
+      else if (t.estimateMinutes !== undefined && t.estimateMinutes !== null) repaired++;
+      // API entries were added later: a task saved without them has none.
+      var eps = sanitizeEndpointList(t.endpoints);
+      repaired += eps.repaired;
       tasks.push({
         id: t.id,
         projectId: t.projectId,
@@ -316,6 +430,8 @@
         description: str(t.description, LIMITS.taskDescription[1], true),
         blocker: blocker,
         due: isValidISODate(t.due) ? t.due : toISODate(new Date()),
+        estimateMinutes: estimate,
+        endpoints: eps.value,
         createdAt: created,
         updatedAt: isValidTimestamp(t.updatedAt) ? t.updatedAt : created
       });
@@ -340,6 +456,18 @@
       });
     });
 
+    // A task entry may say which reservation it was picked from. That link
+    // must point at a reservation for the same endpoint in the task's project;
+    // otherwise only the link is cleared, never the entry itself.
+    tasks.forEach(function (t) {
+      t.endpoints.forEach(function (ep) {
+        if (ep.reservationId && !reservationMatches(reservations, ep.reservationId, t.projectId, ep)) {
+          ep.reservationId = null;
+          repaired++;
+        }
+      });
+    });
+
     return {
       state: {
         version: SCHEMA_VERSION,
@@ -350,8 +478,48 @@
         tasks: tasks,
         reservations: reservations
       },
-      dropped: dropped
+      dropped: dropped,
+      repaired: repaired
     };
+  }
+
+  /**
+   * True when `after` still holds every value of `before`. Added keys (such as
+   * new optional fields) are fine; a removed, changed or truncated value is not.
+   */
+  function keepsEverything(before, after) {
+    if (before === after) return true;
+    if (Array.isArray(before)) {
+      return Array.isArray(after) && after.length === before.length &&
+        before.every(function (v, i) { return keepsEverything(v, after[i]); });
+    }
+    if (isPlainObject(before)) {
+      return isPlainObject(after) && Object.keys(before).every(function (k) {
+        return hasKey(after, k) && keepsEverything(before[k], after[k]);
+      });
+    }
+    return false;
+  }
+
+  /**
+   * Classifies the raw text found in localStorage without modifying it.
+   *   { kind: 'ok', state, dropped, repaired }   readable, current schema
+   *   { kind: 'newer', version }                 written by a newer schema: leave untouched
+   *   { kind: 'unreadable', reason }             not JSON or not recognisable
+   * The caller decides what to write; this function never writes.
+   */
+  function readStoredState(text) {
+    var parsed;
+    try { parsed = JSON.parse(text); } catch (e) { return { kind: 'unreadable', reason: 'json' }; }
+    if (!isPlainObject(parsed)) return { kind: 'unreadable', reason: 'shape' };
+    var v = parsed.version;
+    if (typeof v === 'number' && Number.isInteger(v) && v > SCHEMA_VERSION) return { kind: 'newer', version: v };
+    try {
+      var res = sanitizeState(parsed);
+      return { kind: 'ok', state: res.state, dropped: res.dropped, repaired: res.repaired, lossy: !keepsEverything(parsed, res.state) };
+    } catch (e) {
+      return { kind: 'unreadable', reason: 'invalid' };
+    }
   }
 
   /* ------------------------------------------------------------------ */
@@ -378,7 +546,8 @@
       assigneeId: String(input.assigneeId || ''),
       due: String(input.due || ''),
       status: String(input.status || 'todo'),
-      blocker: cleanText(input.blocker, true)
+      blocker: cleanText(input.blocker, true),
+      estimateMinutes: null
     };
 
     var e = lengthError(value.title, LIMITS.taskTitle, 'عنوان المهمة');
@@ -402,7 +571,25 @@
       else if (daysUntil(value.due, now) > 730) errors.due = 'اختر تاريخاً خلال السنتين القادمتين.';
     }
 
+    // Estimate: typed in hours (`estimate`), or already in minutes (`estimateMinutes`).
+    // Required for new tasks, and for existing tasks that already have one.
+    // An older task saved without an estimate may stay "not set".
+    var hoursInput = hasKey(input, 'estimate') ? input.estimate
+      : isValidEstimateMinutes(input.estimateMinutes) ? input.estimateMinutes / 60 : '';
+    var est = parseEstimateHours(hoursInput);
+    var estimateRequired = !existing || isValidEstimateMinutes(existing.estimateMinutes);
+    if (est.error) errors.estimate = est.error;
+    else if (est.empty && estimateRequired) errors.estimate = 'أدخل الوقت المقدر لإنجاز المهمة بالساعات، مثل 1.5.';
+    else value.estimateMinutes = est.minutes;
+
     if (!hasKey(TASK_STATUS, value.status)) errors.status = 'اختر حالة صحيحة.';
+
+    // API entries: from the form when given, otherwise the task keeps its own.
+    var epInput = Array.isArray(input.endpoints) ? input.endpoints
+      : existing && Array.isArray(existing.endpoints) ? existing.endpoints : [];
+    var eps = validateTaskEndpoints(epInput, state, value.projectId);
+    value.endpoints = eps.value;
+    if (eps.error) errors.endpoints = eps.error;
 
     if (value.status === 'blocked') {
       e = lengthError(value.blocker, LIMITS.blocker, 'وصف العائق');
@@ -421,13 +608,24 @@
     return { ok: !e, error: e, value: value };
   }
 
+  /**
+   * Project form rules. Primary and backup developers are both required for
+   * a new project. For an existing project, a role that is already set stays
+   * required (it can be changed, not cleared); a role an older project never
+   * had may stay "not set". The same person cannot hold both roles on one
+   * project, but may hold roles on other projects. Roles describe
+   * responsibility only: they do not change task assignment or access.
+   */
   function validateProject(input, state, opts) {
     opts = opts || {};
     var errors = {};
+    var existing = opts.editingId ? byId(state.projects, opts.editingId) : null;
     var value = {
       name: cleanText(input.name),
       description: cleanText(input.description, true),
-      status: String(input.status || 'active')
+      status: String(input.status || 'active'),
+      primaryDeveloperId: input.primaryDeveloperId ? String(input.primaryDeveloperId) : null,
+      backupDeveloperId: input.backupDeveloperId ? String(input.backupDeveloperId) : null
     };
     var e = lengthError(value.name, LIMITS.projectName, 'اسم المشروع');
     if (e) errors.name = e;
@@ -440,6 +638,24 @@
     }
     e = lengthError(value.description, LIMITS.projectDescription, 'الوصف');
     if (e) errors.description = e;
+    var roles = [
+      ['primaryDeveloperId', 'اختر المطور الأساسي للمشروع.'],
+      ['backupDeveloperId', 'اختر المطور البديل للمشروع.']
+    ];
+    roles.forEach(function (r) {
+      var key = r[0];
+      var required = !existing || !!(existing[key] && byId(state.developers, existing[key]));
+      if (!value[key]) {
+        if (required) errors[key] = r[1];
+        value[key] = null;
+      } else if (!byId(state.developers, value[key])) {
+        errors[key] = 'هذا المطور غير موجود في الفريق. اختر عضواً من القائمة.';
+      }
+    });
+    if (!errors.primaryDeveloperId && !errors.backupDeveloperId &&
+        value.primaryDeveloperId && value.primaryDeveloperId === value.backupDeveloperId) {
+      errors.backupDeveloperId = 'لا يمكن أن يكون المطور البديل هو نفسه المطور الأساسي. اختر شخصاً مختلفاً لكل دور.';
+    }
     if (!hasKey(PROJECT_STATUS, value.status)) errors.status = 'اختر حالة صحيحة.';
     return { ok: isEmpty(errors), errors: errors, value: value };
   }
@@ -530,6 +746,133 @@
       }
     }
     return { ok: isEmpty(errors), errors: errors, value: value, duplicate: duplicate };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* API entries linked to a task                                        */
+  /* ------------------------------------------------------------------ */
+
+  /*
+   * A task may list any number of API endpoints (up to LIMITS.taskEndpoints),
+   * each { method, path, note, reservationId }. An entry is the task's own
+   * copy: it is not a reservation, it never reserves or releases anything,
+   * and releasing a reservation does not change it. `reservationId` only
+   * records which reservation the entry was picked from (or null).
+   *
+   * Two entries of one task are "the same" when the existing reservation
+   * comparison says so (normalizePath): case-insensitive, trailing slash
+   * ignored, and any path parameter ({id}, {userId}, :id) equal. The path
+   * is stored as typed, so its display case is kept.
+   */
+
+  /** Comparison key of an endpoint: method + normalised path. */
+  function endpointKey(method, path) { return String(method) + ' ' + normalizePath(path); }
+
+  /** "GET /x" isolated for use inside Arabic sentences. */
+  function endpointLabel(ep) { return '\u2068' + ep.method + ' ' + ep.path + '\u2069'; }
+
+  function reservationMatches(reservations, id, projectId, ep) {
+    var r = byId(reservations, id);
+    return !!r && r.projectId === projectId && r.method === ep.method && normalizePath(r.path) === normalizePath(ep.path);
+  }
+
+  /** Loading: keeps valid entries, drops broken or repeated ones (counted as repairs). */
+  function sanitizeEndpointList(list) {
+    if (list === undefined || list === null) return { value: [], repaired: 0 };
+    if (!Array.isArray(list)) return { value: [], repaired: 1 };
+    var repaired = 0, seen = {}, value = [];
+    list.forEach(function (ep) {
+      if (!isPlainObject(ep) || HTTP_METHODS.indexOf(ep.method) === -1 || typeof ep.path !== 'string' || validatePathFormat(ep.path)) { repaired++; return; }
+      var path = cleanText(ep.path);
+      var key = endpointKey(ep.method, path);
+      if (seen[key] || value.length >= LIMITS.taskEndpoints) { repaired++; return; }
+      seen[key] = true;
+      value.push({
+        method: ep.method,
+        path: path,
+        note: str(ep.note, LIMITS.endpointNote[1]),
+        reservationId: typeof ep.reservationId === 'string' && ID_RE.test(ep.reservationId) ? ep.reservationId : null
+      });
+    });
+    return { value: value, repaired: repaired };
+  }
+
+  /**
+   * Validates the API entries of a task form.
+   * @returns {{ ok, error: string, items: Array<{index, message}>, value: Array }}
+   */
+  function validateTaskEndpoints(list, state, projectId) {
+    var items = [];
+    var value = [];
+    var seen = {};
+    if (!Array.isArray(list)) list = [];
+    if (list.length > LIMITS.taskEndpoints) {
+      return { ok: false, error: 'يمكن ربط ' + LIMITS.taskEndpoints + ' واجهة كحد أقصى بالمهمة الواحدة. قسّم الميزة إلى مهام أصغر.', items: [], value: list.slice() };
+    }
+    list.forEach(function (raw, i) {
+      raw = isPlainObject(raw) ? raw : {};
+      var ep = {
+        method: String(raw.method || '').toUpperCase(),
+        path: cleanText(raw.path),
+        note: cleanText(raw.note),
+        reservationId: raw.reservationId ? String(raw.reservationId) : null
+      };
+      value.push(ep);
+      var where = 'الواجهة رقم ' + (i + 1) + (ep.path ? ' ' + endpointLabel(ep) : '') + ': ';
+      var msg = '';
+      if (HTTP_METHODS.indexOf(ep.method) === -1) msg = 'اختر طريقة HTTP مدعومة (' + HTTP_METHODS.join('، ') + ').';
+      else if (validatePathFormat(ep.path)) msg = validatePathFormat(ep.path);
+      else if (Array.from(ep.note).length > LIMITS.endpointNote[1]) msg = 'الملاحظة طويلة جداً (' + LIMITS.endpointNote[1] + ' حرفاً كحد أقصى).';
+      else if (seen[endpointKey(ep.method, ep.path)]) msg = 'مكررة في هذه المهمة. أزل التكرار (المسارات تُقارن دون اعتبار لحالة الأحرف أو أسماء المعاملات).';
+      else if (ep.reservationId && !reservationMatches(state.reservations, ep.reservationId, projectId, ep)) {
+        msg = 'تتبع مشروعاً آخر. أزلها أو أضفها يدوياً لهذا المشروع.';
+      }
+      if (!msg) seen[endpointKey(ep.method, ep.path)] = true;
+      else items.push({ index: i, message: where + msg });
+    });
+    return { ok: !items.length, error: items.length ? items[0].message + (items.length > 1 ? ' (و' + (items.length - 1) + ' أخرى)' : '') : '', items: items, value: value };
+  }
+
+  /**
+   * Endpoints already known in a project, for picking: every reservation
+   * (active or released) and every entry of the project's other tasks,
+   * grouped by endpointKey. Each item:
+   *   { key, method, path, reservationId, active: [reservations], released: n, taskIds: [] }
+   */
+  function projectEndpointCatalog(state, projectId, excludeTaskId) {
+    var map = Object.create(null);
+    var order = [];
+    function slot(method, path) {
+      var key = endpointKey(method, path);
+      if (!map[key]) { map[key] = { key: key, method: method, path: path, reservationId: null, active: [], released: 0, taskIds: [] }; order.push(key); }
+      return map[key];
+    }
+    state.reservations
+      .filter(function (r) { return r.projectId === projectId; })
+      .sort(function (a, b) { return (a.status === 'active' ? 0 : 1) - (b.status === 'active' ? 0 : 1) || Date.parse(b.createdAt) - Date.parse(a.createdAt); })
+      .forEach(function (r) {
+        var e = slot(r.method, r.path);
+        if (!e.reservationId) e.reservationId = r.id;
+        if (r.status === 'active') e.active.push(r); else e.released++;
+      });
+    state.tasks.forEach(function (t) {
+      if (t.projectId !== projectId || t.id === excludeTaskId) return;
+      (t.endpoints || []).forEach(function (ep) {
+        var e = slot(ep.method, ep.path);
+        if (e.taskIds.indexOf(t.id) === -1) e.taskIds.push(t.id);
+      });
+    });
+    return order.map(function (k) { return map[k]; }).sort(function (a, b) {
+      return a.path.toLowerCase() < b.path.toLowerCase() ? -1 : a.path.toLowerCase() > b.path.toLowerCase() ? 1
+        : HTTP_METHODS.indexOf(a.method) - HTTP_METHODS.indexOf(b.method);
+    });
+  }
+
+  /** Active reservations (any developer, any scope) on a task entry's endpoint. */
+  function activeReservationsFor(state, projectId, ep) {
+    return state.reservations.filter(function (r) {
+      return r.status === 'active' && sameEndpoint(r, { projectId: projectId, method: ep.method, path: ep.path });
+    });
   }
 
   /**
@@ -699,6 +1042,7 @@
   return {
     STORAGE_KEY: STORAGE_KEY,
     SCHEMA_VERSION: SCHEMA_VERSION,
+    ESTIMATE: ESTIMATE,
     AVAILABILITY: AVAILABILITY,
     TASK_STATUS: TASK_STATUS,
     PROJECT_STATUS: PROJECT_STATUS,
@@ -715,6 +1059,11 @@
     byId: byId,
     createSeed: createSeed,
     sanitizeState: sanitizeState,
+    readStoredState: readStoredState,
+    parseEstimateHours: parseEstimateHours,
+    isValidEstimateMinutes: isValidEstimateMinutes,
+    estimateToHours: estimateToHours,
+    formatEstimate: formatEstimate,
     validateTask: validateTask,
     validateBlocker: validateBlocker,
     validateProject: validateProject,
@@ -725,6 +1074,12 @@
     normalizeScope: normalizeScope,
     findDuplicateReservation: findDuplicateReservation,
     findEndpointOverlaps: findEndpointOverlaps,
+    endpointKey: endpointKey,
+    endpointLabel: endpointLabel,
+    sanitizeEndpointList: sanitizeEndpointList,
+    validateTaskEndpoints: validateTaskEndpoints,
+    projectEndpointCatalog: projectEndpointCatalog,
+    activeReservationsFor: activeReservationsFor,
     parseTelegram: parseTelegram,
     telegramUrl: telegramUrl,
     isOpen: isOpen,

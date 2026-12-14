@@ -12,8 +12,8 @@
   var C = window.TWCore;
   var viewEl = document.getElementById('view');
 
-  if (!C) {
-    viewEl.textContent = 'تعذّر تحميل ملفات التطبيق. تأكد من وجود الملف js/core.js ثم أعد تحميل الصفحة.';
+  if (!C || !window.TWStore) {
+    viewEl.textContent = 'تعذّر تحميل ملفات التطبيق. تأكد من وجود الملف js/core.js و js/store.js ثم أعد تحميل الصفحة.';
     return;
   }
 
@@ -54,6 +54,7 @@
   function icon(name, extraClass) {
     var svg = document.createElementNS(SVG_NS, 'svg');
     svg.setAttribute('class', 'icon' + (extraClass ? ' ' + extraClass : ''));
+    svg.setAttribute('data-icon', name);
     svg.setAttribute('aria-hidden', 'true');
     svg.setAttribute('focusable', 'false');
     var use = document.createElementNS(SVG_NS, 'use');
@@ -64,10 +65,6 @@
 
   function $(sel, root) { return (root || document).querySelector(sel); }
   function $all(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
-
-  function clone(obj) {
-    return typeof structuredClone === 'function' ? structuredClone(obj) : JSON.parse(JSON.stringify(obj));
-  }
 
   var reducedMotion = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
 
@@ -86,6 +83,7 @@
     task: { zero: 'لا توجد مهام', one: 'مهمة واحدة', two: 'مهمتان', few: '{n} مهام', many: '{n} مهمة', other: '{n} مهمة' },
     project: { zero: 'لا توجد مشاريع', one: 'مشروع واحد', two: 'مشروعان', few: '{n} مشاريع', many: '{n} مشروعاً', other: '{n} مشروع' },
     reservation: { zero: 'لا توجد حجوزات', one: 'حجز واحد', two: 'حجزان', few: '{n} حجوزات', many: '{n} حجزاً', other: '{n} حجز' },
+    endpoint: { zero: 'لا توجد واجهات', one: 'واجهة واحدة', two: 'واجهتان', few: '{n} واجهات', many: '{n} واجهة', other: '{n} واجهة' },
     record: { zero: 'لا توجد سجلات', one: 'سجل واحد', two: 'سجلان', few: '{n} سجلات', many: '{n} سجلاً', other: '{n} سجل' }
   };
 
@@ -140,91 +138,49 @@
   /* Storage                                                             */
   /* ================================================================== */
 
-  var Store = {
-    state: null,
-    mode: 'local', // 'local' | 'memory'
-    notices: [],
+  // Loading, backups and saving live in js/store.js.
+  // With a signed-in session the screens show the team's shared data from the
+  // development backend (js/shared-store.js). Without one, the local demo.
+  var SESSION_KEY = 'tw-member-session';
+  var authClient = window.TWAuth && window.TWShared ? window.TWAuth.createClient(window.TW_SUPABASE || {}) : null;
+  var sessionToken = null;
+  try { sessionToken = window.sessionStorage.getItem(SESSION_KEY); } catch (e) { /* no storage: demo */ }
+  // ?local=1 opens the local demo on purpose, even with a session (offered
+  // when the shared workspace is not deployed on the server yet).
+  var forceLocal = /(?:^|[?&])local=1(?:&|$)/.test(location.search);
+  var shared = !!(authClient && authClient.configured && sessionToken && !forceLocal);
+  var SCOPE = shared ? 'على خادم الفريق' : 'في هذا المتصفح';
 
-    init: function () {
-      this.notices = [];
-      var storage = null;
-      try {
-        storage = window.localStorage;
-        var probe = '__tw_probe__';
-        storage.setItem(probe, '1');
-        storage.removeItem(probe);
-      } catch (e) {
-        storage = null;
+  var Store = !shared
+    ? window.TWStore.createStore(C, function () { return window.localStorage; })
+    : window.TWShared.createSharedStore({
+      call: authClient.call,
+      token: sessionToken,
+      isEditing: function () { return !!document.querySelector('dialog[open]:not(.dialog--closing)'); },
+      onUpdate: function () { render(); },
+      onError: function (err, message) { notifyError(message); },
+      onSignedOut: function () {
+        try { window.sessionStorage.removeItem(SESSION_KEY); } catch (e) { /* ignore */ }
+        location.replace('login.html');
       }
+    });
 
-      if (!storage) {
-        this.mode = 'memory';
-        this.state = C.createSeed(new Date());
-        this.notices.push({ kind: 'memory' });
-        return;
-      }
+  // A shared change is shown before the server has stored it: warn before
+  // closing or reloading while one is still on its way.
+  if (shared) {
+    window.addEventListener('beforeunload', function (e) {
+      if (Store.isBusy()) { e.preventDefault(); e.returnValue = ''; }
+    });
+  }
 
-      this.mode = 'local';
-      var raw = null;
-      try { raw = storage.getItem(C.STORAGE_KEY); } catch (e) { raw = null; }
-
-      if (raw === null) {
-        this.state = C.createSeed(new Date());
-        this.persist(this.state);
-        return;
-      }
-
-      try {
-        var result = C.sanitizeState(JSON.parse(raw));
-        this.state = result.state;
-        if (result.dropped > 0) this.notices.push({ kind: 'dropped', count: result.dropped });
-      } catch (err) {
-        try { storage.setItem(C.STORAGE_KEY + ':corrupt-backup', raw); } catch (e2) { /* ignore */ }
-        this.state = C.createSeed(new Date());
-        this.persist(this.state);
-        this.notices.push({ kind: 'corrupt' });
-      }
-    },
-
-    persist: function (next) {
-      if (this.mode !== 'local') return { ok: true };
-      try {
-        window.localStorage.setItem(C.STORAGE_KEY, JSON.stringify(next));
-        return { ok: true };
-      } catch (e) {
-        var quota = e && (e.name === 'QuotaExceededError' || e.code === 22 || e.code === 1014);
-        return {
-          ok: false,
-          message: quota
-            ? 'مساحة التخزين في هذا المتصفح ممتلئة، لذلك لم يُحفظ التغيير. جرّب صورة أصغر أو احذف بيانات غير ضرورية.'
-            : 'تعذّر حفظ التغيير في هذا المتصفح، لذلك لم يُطبَّق.'
-        };
-      }
-    },
-
-    /** Applies `mutator` to a copy of the state and persists it atomically. */
-    commit: function (mutator) {
-      var next = clone(this.state);
-      var result = mutator(next);
-      var saved = this.persist(next);
-      if (!saved.ok) return saved;
-      this.state = next;
-      return { ok: true, result: result };
-    },
-
-    reset: function () {
-      var seed = C.createSeed(new Date());
-      var saved = this.persist(seed);
-      if (!saved.ok) return saved;
-      this.state = seed;
-      return { ok: true };
-    }
-  };
+  /** In shared mode, hides controls the server would refuse. */
+  function allowed(check, item) { return !shared || Store[check](item); }
 
   /** Commit + render + feedback. Returns true on success. */
   function save(mutator, successMessage, toastType) {
     var res = Store.commit(mutator);
     if (!res.ok) {
+      ui.flash = null;
       notifyError(res.message);
       render();
       return false;
@@ -244,7 +200,8 @@
     taskFilters: { q: '', project: '', assignee: '', status: 'all' },
     projectFilter: 'all',
     resFilters: { status: 'active', project: '' },
-    animate: false
+    animate: false,
+    flash: null // data-flash key of the item to highlight after the next render
   };
 
   /* ================================================================== */
@@ -255,6 +212,11 @@
 
   function toast(message, type) {
     type = type || 'success';
+    // A shared change is only reported as done once the server has stored it.
+    if (shared && type !== 'info' && Store.isBusy()) {
+      Store.pending.then(function (stored) { if (stored) toast(message, type); });
+      return;
+    }
     var iconName = type === 'success' ? 'circle-check' : type === 'warning' ? 'alert' : 'info';
     var timer = null;
     var el = h('div', { class: 'toast toast--' + type },
@@ -312,12 +274,36 @@
       } else if (n.kind === 'corrupt') {
         addAlert({
           tone: 'warning', title: 'تعذّرت قراءة البيانات المحفوظة.',
-          text: 'بدأنا ببيانات تجريبية جديدة، واحتفظنا بنسخة من البيانات السابقة في هذا المتصفح باسم ' + C.STORAGE_KEY + ':corrupt-backup.'
+          text: 'احتفظنا بنسخة كاملة منها في هذا المتصفح باسم ' + n.backupKey + '، ثم بدأنا ببيانات تجريبية جديدة' +
+            (n.saved ? '.' : '، لكن تعذّر حفظها، لذلك ستضيع التغييرات عند تحديث الصفحة.')
+        });
+      } else if (n.kind === 'backup-failed') {
+        addAlert({
+          tone: 'danger', title: 'تعذّر أخذ نسخة احتياطية من بياناتك.',
+          text: 'بعض البيانات المحفوظة تحتاج إلى تنظيف، ولن نكتب فوقها قبل حفظ نسخة منها. بياناتك الأصلية لم تُمَسّ، ولن تُحفظ التغييرات حتى تتوفر مساحة كافية في المتصفح.'
+        });
+      } else if (n.kind === 'unreadable') {
+        addAlert({
+          tone: 'warning', title: 'تعذّرت قراءة البيانات المحفوظة، ولم نغيّرها.',
+          text: 'لم نتمكن من حفظ نسخة احتياطية منها، لذلك تركناها كما هي وتعمل الواجهة الآن ببيانات تجريبية مؤقتة لا تُحفظ. ' +
+            '«استعادة البيانات التجريبية» تحاول حفظ النسخة الاحتياطية أولاً قبل استبدالها.'
+        });
+      } else if (n.kind === 'newer') {
+        addAlert({
+          tone: 'warning', title: 'البيانات المحفوظة من إصدار أحدث من التطبيق.',
+          text: 'صيغة البيانات (الإصدار ' + n.version + ') أحدث من هذه النسخة (الإصدار ' + C.SCHEMA_VERSION + ')، لذلك لم نقرأها ولم نغيّرها. ' +
+            'تعمل الواجهة الآن ببيانات تجريبية مؤقتة لا تُحفظ. افتح الإصدار الأحدث للوصول إلى بياناتك.'
         });
       } else if (n.kind === 'dropped') {
         addAlert({
           tone: 'warning', title: 'تم تجاهل بعض البيانات.',
-          text: 'وُجد ' + count(n.count, 'record') + ' غير صالحة في التخزين المحلي، ولم تُعرض.'
+          text: 'وُجد ' + count(n.count, 'record') + ' غير صالحة في التخزين المحلي، ولم تُعرض.' +
+            (n.backupKey ? ' احتفظنا بنسخة من البيانات كما كانت باسم ' + n.backupKey + '.' : '')
+        });
+      } else if (n.kind === 'repaired') {
+        addAlert({
+          tone: 'info', title: 'بعض القيم المحفوظة غير صالحة.',
+          text: 'وُجدت ' + n.count + ' قيمة غير صالحة (مثل مطور غير موجود أو وقت مقدر غير صحيح)، فتُعرض الآن «غير محدد». يمكنك تحديدها من نافذة التعديل.'
         });
       }
     });
@@ -364,7 +350,7 @@
     var openerKey = focusKeyOf(opener);
     var id = 'dlg-' + (++dialogSeq);
     var dlg = h('dialog', {
-      class: 'dialog' + (opts.size === 'sm' ? ' dialog--sm' : ''),
+      class: 'dialog' + (opts.size === 'sm' ? ' dialog--sm' : opts.size === 'lg' ? ' dialog--lg' : ''),
       'aria-labelledby': id + '-title',
       'aria-describedby': opts.description ? id + '-desc' : null
     });
@@ -490,7 +476,7 @@
 
   function devOptions(placeholder) {
     var opts = placeholder ? [{ value: '', label: placeholder }] : [];
-    return opts.concat(Store.state.developers.map(function (d) {
+    return opts.concat(Store.state.developers.filter(function (d) { return d.active !== false; }).map(function (d) {
       return { value: d.id, label: d.name + (d.isLead ? ' (قائد الفريق)' : '') };
     }));
   }
@@ -651,6 +637,54 @@
     return h('span', { class: 'badge' + (PROJECT_TONE[key] ? ' badge--' + PROJECT_TONE[key] : '') }, icon(s.icon), s.label);
   }
 
+  /* ---- Estimated effort & project roles ---- */
+
+  /** Task estimate as a meta item; "غير محدد" when an older task has none. */
+  function estimateItem(task) {
+    var set = C.isValidEstimateMinutes(task.estimateMinutes);
+    return h('span', {
+      class: 'meta-item estimate' + (set ? '' : ' estimate--unset'),
+      title: set ? 'تقدير لحجم العمل، وليس وقتاً مسجلاً' : 'لم يُحدَّد وقت مقدر لهذه المهمة بعد'
+    }, icon('timer'), 'الوقت المقدر: ', h('b', { text: C.formatEstimate(task.estimateMinutes) }));
+  }
+
+  var ROLE_LABELS = { primaryDeveloperId: 'المطور الأساسي', backupDeveloperId: 'المطور البديل' };
+
+  function roleDev(project, key) {
+    return project[key] ? devById(project[key]) : null;
+  }
+
+  function emptyAvatar(size) {
+    return h('span', { class: 'avatar avatar--empty' + (size ? ' avatar--' + size : ''), 'aria-hidden': 'true' }, '؟');
+  }
+
+  /** Primary + backup developer as a labelled pair (project cards). */
+  function projectRoles(project) {
+    return h('dl', { class: 'roles' }, ['primaryDeveloperId', 'backupDeveloperId'].map(function (key) {
+      var dev = roleDev(project, key);
+      return h('div', { class: 'role role--' + (key === 'primaryDeveloperId' ? 'primary' : 'backup') + (dev ? '' : ' role--unset') },
+        h('dt', { class: 'role__label', text: ROLE_LABELS[key] }),
+        h('dd', { class: 'role__who' },
+          dev ? avatar(dev, 'sm') : emptyAvatar('sm'),
+          h('span', { class: 'role__name truncate', text: dev ? dev.name : 'غير محدد' }))
+      );
+    }));
+  }
+
+  /** Compact one-line version for the dashboard project overview. */
+  function projectRolesInline(project) {
+    return h('p', { class: 'roles-inline' }, ['primaryDeveloperId', 'backupDeveloperId'].map(function (key, i) {
+      var dev = roleDev(project, key);
+      return [
+        i ? h('span', { class: 'meta-sep', 'aria-hidden': 'true' }) : null,
+        h('span', { class: 'roles-inline__item' + (dev ? '' : ' roles-inline__item--unset') },
+          dev ? avatar(dev, 'xs') : emptyAvatar('xs'),
+          h('span', { text: ROLE_LABELS[key] + ': ' }),
+          h('b', { class: 'truncate', text: dev ? dev.name : 'غير محدد' }))
+      ];
+    }));
+  }
+
   function leadMark() {
     return h('span', { class: 'lead-mark', title: 'قائد الفريق' }, icon('star'), h('span', { class: 'sr-only' }, 'قائد الفريق'));
   }
@@ -689,6 +723,16 @@
 
   function stagger() { return ui.animate ? ' stagger' : ''; }
 
+  /** API path as text nodes with optional line breaks after each "/" (no HTML parsing). */
+  function pathNodes(path) {
+    var out = [];
+    String(path).split('/').forEach(function (seg, i) {
+      if (i > 0) { out.push('/'); out.push(document.createElement('wbr')); }
+      if (seg) out.push(seg);
+    });
+    return out;
+  }
+
   function devById(id) { return C.byId(Store.state.developers, id); }
   function projectById(id) { return C.byId(Store.state.projects, id); }
   function taskById(id) { return C.byId(Store.state.tasks, id); }
@@ -701,17 +745,50 @@
   /* View: Dashboard                                                     */
   /* ================================================================== */
 
+  var AVAIL_COLORS = { available: 'var(--c-success-fill)', focused: 'var(--c-primary)', away: 'var(--c-warning-fill)', leave: 'var(--c-neutral-fill)' };
+  var STATUS_COLORS = { todo: 'var(--c-neutral-fill)', in_progress: 'var(--c-primary)', blocked: 'var(--c-danger-fill)', done: 'var(--c-success-fill)' };
+
+  /** Proportional bar (decorative); the legend next to it carries the text. */
+  function segBar(parts) {
+    var bar = h('div', { class: 'seg-bar' + (ui.animate ? ' seg-bar--animate' : ''), 'aria-hidden': 'true' });
+    parts.forEach(function (p) {
+      if (p.value > 0) bar.append(h('span', { class: 'seg-bar__part', style: { '--seg': p.color, flex: String(p.value) } }));
+    });
+    return bar;
+  }
+
+  function legend(parts) {
+    return h('ul', { class: 'legend' }, parts.map(function (p) {
+      return h('li', { class: 'legend__item' },
+        h('span', { class: 'legend__dot', style: { '--seg': p.color }, 'aria-hidden': 'true' }),
+        p.label + ': ', h('b', { text: String(p.value) }));
+    }));
+  }
+
   function renderDashboard() {
     var s = Store.state;
     var now = new Date();
     var stats = C.computeStats(s, now);
-    var root = h('div', { class: 'dashboard' });
+    var follow = C.followUps(s, now);
+    var root = h('div', { class: 'dash' });
 
-    /* Welcome + quote */
+    root.append(heroSection(stats, follow));
+    root.append(kpiSection(stats));
+    root.append(h('div', { class: 'dash-grid' },
+      h('div', { class: 'dash-col' }, teamPanel(), projectsPanel(now)),
+      h('div', { class: 'dash-col dash-col--aside' }, followUpPanel(follow), apiPanel())
+    ));
+    root.append(recentPanel());
+    return root;
+  }
+
+  /* ---- Welcome + quote ---- */
+
+  function heroSection(stats, follow) {
     var quote = C.QUOTES[ui.quoteIndex % C.QUOTES.length];
     var quoteText = h('blockquote', { class: 'quote__text', text: '«' + quote.text + '»' });
     var quoteAuthor = h('p', { class: 'quote__author', text: '— ' + quote.author });
-    var quoteCard = h('figure', { class: 'quote', style: { margin: '0' } },
+    var quoteCard = h('figure', { class: 'quote' },
       h('p', { class: 'quote__label' }, icon('quote'), 'إلهام اليوم'),
       h('div', { 'aria-live': 'polite' }, quoteText),
       h('figcaption', { class: 'quote__foot' },
@@ -733,66 +810,127 @@
       )
     );
 
-    var welcomeLine = stats.openTasks === 0
-      ? 'لا توجد مهام مفتوحة الآن. أضف مهمة جديدة عندما يبدأ عمل جديد.'
-      : 'المهام المفتوحة الآن: ' + stats.openTasks +
-        (stats.blockedTasks ? '، والمتعثرة منها: ' + stats.blockedTasks + ' (تحتاج مساعدة)' : '') + '.';
+    var dueSoon = follow.filter(function (i) { return i.kind === 'due_soon'; }).length;
+    var pulses = [];
+    if (stats.blockedTasks) pulses.push(pulse('#/tasks?status=blocked', 'danger', 'octagon-alert', 'مهام متعثرة', stats.blockedTasks));
+    if (stats.overdueTasks) pulses.push(pulse('#/tasks', 'warning', 'hourglass', 'مهام متأخرة', stats.overdueTasks));
+    if (dueSoon) pulses.push(pulse('#/tasks', 'primary', 'clock', 'موعدها اليوم أو غداً', dueSoon));
+    if (!stats.blockedTasks && !stats.overdueTasks) {
+      pulses.push(h('span', { class: 'pulse pulse--success' }, icon('circle-check'), 'لا توجد مهام متعثرة أو متأخرة'));
+    }
+    pulses.push(pulse('#/endpoints', '', 'server', 'حجوزات API نشطة', stats.activeReservations));
 
-    root.append(h('section', { class: 'hero section' + stagger(), 'aria-labelledby': 'welcome-title' },
+    var summary = stats.openTasks === 0
+      ? 'لا توجد مهام مفتوحة الآن. أضف مهمة جديدة عندما يبدأ عمل جديد.'
+      : 'نظرة سريعة على توفر الفريق، وما يعمل عليه كل عضو، وما يحتاج إلى متابعة اليوم.';
+
+    return h('section', { class: 'hero section' + stagger(), 'aria-labelledby': 'welcome-title' },
       h('div', { class: 'card welcome' },
+        h('span', { class: 'welcome__eyebrow' }, icon('calendar'), 'ملخص اليوم'),
         h('div', null,
           h('h2', { class: 'welcome__title', id: 'welcome-title', text: greeting() + '، فريق Flutter' }),
-          h('p', { class: 'welcome__text', text: 'نظرة سريعة على من المتاح، وما يعمل عليه كل عضو، وأين تحتاج المهام إلى متابعة. ' + welcomeLine })
+          h('p', { class: 'welcome__text', text: summary })
         ),
+        h('div', { class: 'pulse-list', role: 'list', 'aria-label': 'مؤشرات سريعة' },
+          pulses.map(function (p) { p.setAttribute('role', 'listitem'); return p; })),
         h('div', { class: 'welcome__actions' },
           primaryButton('مهمة جديدة', 'plus', function () { openTaskDialog(); }, 'dash-new-task'),
           h('button', { type: 'button', class: 'btn btn--secondary', 'data-focus-key': 'dash-new-res', onclick: function () { openReservationDialog(); } }, icon('server'), 'حجز مسار API')
         )
       ),
       quoteCard
-    ));
-
-    /* Stats */
-    var unavailable = stats.byAvailability.away + stats.byAvailability.leave;
-    root.append(h('section', { class: 'section', 'aria-label': 'ملخص الأرقام' },
-      h('div', { class: 'grid grid--stats' + stagger() },
-        statCard('users', '', 'أعضاء الفريق', String(stats.teamSize), null, 'جميعهم مطورو Flutter، ومنهم قائد الفريق'),
-        statCard('circle-check', 'tone-success', 'متاح الآن', String(stats.availableCount), ' / ' + stats.teamSize,
-          'قيد العمل: ' + stats.byAvailability.focused + ' · غير متاح: ' + unavailable + ' — حسب ما يبلغ عنه كل عضو'),
-        statCard('folder', 'tone-violet', 'المشاريع', String(stats.totalProjects), null,
-          'النشطة: ' + stats.activeProjects + (stats.totalProjects - stats.activeProjects ? ' · غير النشطة: ' + (stats.totalProjects - stats.activeProjects) : '')),
-        statCard('tasks', stats.blockedTasks ? 'tone-warning' : '', 'المهام المفتوحة', String(stats.openTasks), null,
-          'متعثرة: ' + stats.blockedTasks + ' · متأخرة: ' + stats.overdueTasks + ' · مكتملة: ' + stats.doneTasks)
-      )
-    ));
-
-    /* Team today */
-    root.append(h('section', { class: 'section', 'aria-labelledby': 'team-today' },
-      sectionHead('الفريق اليوم', 'التوفر يحدده كل عضو بنفسه، والمهمة الحالية تُستنتج من حالة المهام فقط.',
-        h('a', { class: 'text-link', href: '#/team' }, 'إدارة الفريق', icon('arrow-left')), 'h2', 'team-today'),
-      h('div', { class: 'grid grid--cards' + stagger() }, s.developers.map(devCard))
-    ));
-
-    /* Projects overview + follow-up */
-    root.append(h('section', { class: 'section grid grid--two' },
-      projectsOverviewCard(now),
-      followUpCard(now)
-    ));
-
-    /* Recent tasks */
-    root.append(recentTasksSection());
-    return root;
+    );
   }
 
-  function statCard(iconName, tone, label, value, suffix, meta) {
-    return h('div', { class: 'card stat ' + tone },
-      h('span', { class: 'stat__icon' }, icon(iconName)),
-      h('div', { class: 'stat__body' },
-        h('p', { class: 'stat__label', text: label }),
-        h('p', { class: 'stat__value' }, value, suffix ? h('small', { text: suffix }) : null),
-        meta ? h('p', { class: 'stat__meta', text: meta }) : null
+  function pulse(href, tone, iconName, label, value) {
+    return h('a', { class: 'pulse' + (tone ? ' pulse--' + tone : ''), href: href },
+      icon(iconName), h('span', { text: label + ':' }), h('span', { class: 'pulse__num', text: String(value) }));
+  }
+
+  /* ---- KPI cards ---- */
+
+  function kpiSection(stats) {
+    var avail = Object.keys(C.AVAILABILITY).map(function (k) {
+      return { label: C.AVAILABILITY[k].label, value: stats.byAvailability[k], color: AVAIL_COLORS[k] };
+    });
+    var open = { todo: 0, in_progress: 0, blocked: 0 };
+    var visible = {};
+    Store.state.projects.forEach(function (p) { if (p.status !== 'archived') visible[p.id] = true; });
+    Store.state.tasks.forEach(function (t) { if (visible[t.projectId] && open[t.status] !== undefined) open[t.status]++; });
+    var openParts = ['blocked', 'in_progress', 'todo'].map(function (k) {
+      return { label: C.TASK_STATUS[k].label, value: open[k], color: STATUS_COLORS[k] };
+    });
+    var overall = stats.totalTasks ? Math.round((stats.doneTasks / stats.totalTasks) * 100) : 0;
+    var inactive = stats.totalProjects - stats.activeProjects;
+
+    return h('section', { class: 'section', 'aria-label': 'ملخص الأرقام' },
+      h('div', { class: 'grid grid--stats' + stagger() },
+        kpiCard({
+          key: 'team', href: '#/team', icon: 'users', label: 'أعضاء الفريق', value: String(stats.teamSize),
+          meta: 'مطورو Flutter في الفريق.',
+          visual: h('div', { class: 'avatar-stack' }, Store.state.developers.map(function (d) { return avatar(d, 'sm', true); })),
+          go: 'صفحة الفريق'
+        }),
+        kpiCard({
+          key: 'availability', href: '#/team', icon: 'circle-check', tone: 'tone-success', label: 'متاح الآن',
+          value: String(stats.availableCount), suffix: 'من ' + stats.teamSize,
+          meta: 'حسب ما يبلغ عنه كل عضو يدوياً.',
+          visual: h('div', { class: 'stack', style: { gap: '8px' } }, segBar(avail), legend(avail)),
+          go: 'تحديث التوفر'
+        }),
+        kpiCard({
+          key: 'projects', href: '#/projects', icon: 'folder', tone: 'tone-violet', label: 'المشاريع',
+          value: String(stats.totalProjects), suffix: 'النشطة: ' + stats.activeProjects + (inactive ? ' · غير النشطة: ' + inactive : ''),
+          visual: h('div', null,
+            h('div', { class: 'progress__row' }, h('span', { text: 'الإنجاز الكلي للمهام' }), h('span', { class: 'progress__pct', text: overall + '%' })),
+            progressBar(overall, 'الإنجاز الكلي للمهام')),
+          go: 'عرض المشاريع'
+        }),
+        kpiCard({
+          key: 'tasks', href: '#/tasks', icon: 'tasks', tone: stats.blockedTasks ? 'tone-warning' : '', label: 'المهام المفتوحة',
+          value: String(stats.openTasks), suffix: stats.overdueTasks ? 'المتأخرة: ' + stats.overdueTasks : null,
+          visual: stats.openTasks ? h('div', { class: 'stack', style: { gap: '8px' } }, segBar(openParts), legend(openParts)) : h('p', { class: 'kpi__meta', text: 'كل المهام مكتملة.' }),
+          go: 'عرض المهام'
+        })
       )
     );
+  }
+
+  function kpiCard(o) {
+    return h('a', { class: 'card card--hover kpi ' + (o.tone || ''), href: o.href, 'data-focus-key': 'kpi-' + o.key },
+      h('div', { class: 'kpi__head' },
+        h('span', { class: 'kpi__label', text: o.label }),
+        h('span', { class: 'kpi__icon', 'aria-hidden': 'true' }, icon(o.icon))
+      ),
+      h('p', { class: 'kpi__value' }, h('span', { text: o.value }), o.suffix ? h('small', { text: o.suffix }) : null),
+      o.meta ? h('p', { class: 'kpi__meta', text: o.meta }) : null,
+      o.visual || null,
+      h('div', { class: 'kpi__foot' }, h('span', { class: 'kpi__go' }, o.go, icon('arrow-left')))
+    );
+  }
+
+  /* ---- Panels ---- */
+
+  function panel(opts, body) {
+    var id = 'panel-' + opts.key;
+    return h('section', { class: 'card panel', 'aria-labelledby': id },
+      h('div', { class: 'panel__head' },
+        h('div', null,
+          h('h2', { class: 'panel__title', id: id }, opts.title, opts.count !== undefined && opts.count !== null ? h('span', { class: 'panel__count', text: String(opts.count) }) : null),
+          opts.desc ? h('p', { class: 'panel__desc', text: opts.desc }) : null
+        ),
+        opts.link || null
+      ),
+      body
+    );
+  }
+
+  function teamPanel() {
+    return panel({
+      key: 'team', title: 'الفريق اليوم',
+      desc: 'التوفر يحدده كل عضو بنفسه، والمهمة الحالية تُستنتج من حالة المهام فقط.',
+      link: h('a', { class: 'text-link nowrap', href: '#/team' }, 'إدارة الفريق', icon('arrow-left'))
+    }, h('div', { class: 'team-grid' + stagger() }, Store.state.developers.map(devCard)));
   }
 
   function devCard(dev) {
@@ -801,19 +939,20 @@
     if (task) {
       var project = projectById(task.projectId);
       var due = dueInfo(task);
-      taskBox = h('div', { class: 'current-task' },
+      taskBox = h('div', { class: 'current-task current-task--' + task.status },
         h('p', { class: 'current-task__label', text: 'المهمة الحالية' }),
         h('p', { class: 'current-task__title clamp-2', text: task.title }),
         h('div', { class: 'current-task__meta' },
           statusBadge(task.status),
           h('span', { class: 'meta-item' }, icon('folder'), project ? project.name : '—'),
-          h('span', { class: 'meta-item ' + due.cls }, icon('calendar'), due.text)
+          h('span', { class: 'meta-item ' + due.cls }, icon(due.overdue ? 'hourglass' : 'calendar'), due.text),
+          estimateItem(task)
         )
       );
     } else {
       taskBox = h('div', { class: 'current-task current-task--empty' }, icon('coffee'), 'لا توجد مهمة مفتوحة حالياً');
     }
-    return h('article', { class: 'card card--hover dev-card', 'aria-label': dev.name },
+    return h('article', { class: 'dev-card', 'aria-label': dev.name, 'data-flash': 'dev-' + dev.id },
       h('div', { class: 'dev-card__head' },
         avatar(dev, '', true),
         h('div', { class: 'dev-card__who' },
@@ -821,13 +960,14 @@
           h('p', { class: 'dev-card__role truncate', text: dev.role })
         )
       ),
-      h('div', { class: 'row' }, availabilityBadge(dev.availability),
+      h('div', { class: 'dev-card__status' },
+        availabilityBadge(dev.availability),
         h('span', { class: 'xsmall muted' }, timeEl(dev.availabilityUpdatedAt, 'تحديث '))),
       taskBox
     );
   }
 
-  function projectsOverviewCard(now) {
+  function projectsPanel(now) {
     var list = Store.state.projects.filter(function (p) { return p.status !== 'archived'; });
     var body;
     if (!list.length) {
@@ -839,31 +979,38 @@
     } else {
       body = h('div', null, list.map(function (p) {
         var pr = C.projectProgress(Store.state, p.id, now);
+        var names = pr.memberIds.map(function (id) { var d = devById(id); return d ? d.name : ''; }).filter(Boolean);
         return h('div', { class: 'project-row' },
           h('div', { class: 'project-row__head' },
-            h('h4', { class: 'project-row__name truncate', text: p.name }),
-            p.status !== 'active' ? projectBadge(p.status) : h('div', { class: 'avatar-stack', 'aria-label': 'المشاركون: ' + pr.memberIds.map(function (id) { var d = devById(id); return d ? d.name : ''; }).join('، ') },
-              pr.memberIds.slice(0, 4).map(function (id) { var d = devById(id); return d ? avatar(d, 'xs') : null; }))
+            h('h3', { class: 'project-row__name' },
+              h('span', { class: 'project-row__dot', 'aria-hidden': 'true' }),
+              h('a', { class: 'truncate', href: '#/tasks?project=' + encodeURIComponent(p.id), text: p.name })),
+            p.status !== 'active'
+              ? projectBadge(p.status)
+              : names.length ? h('div', { class: 'avatar-stack', role: 'img', 'aria-label': 'المشاركون: ' + names.join('، ') },
+                pr.memberIds.slice(0, 4).map(function (id) { var d = devById(id); return d ? avatar(d, 'xs') : null; })) : null
           ),
+          projectRolesInline(p),
           h('div', { class: 'progress__row' },
-            h('span', { text: pr.total ? 'المكتملة: ' + pr.done + ' من ' + pr.total + (pr.blocked ? ' · المتعثرة: ' + pr.blocked : '') : 'لا توجد مهام بعد' }),
+            h('span', { text: pr.total ? 'المكتملة: ' + pr.done + ' من ' + pr.total : 'لا توجد مهام بعد' }),
             h('span', { class: 'progress__pct', text: pr.percent + '%' })
           ),
-          progressBar(pr.percent, 'تقدّم ' + p.name)
+          progressBar(pr.percent, 'تقدّم ' + p.name),
+          (pr.open || pr.blocked || pr.overdue) ? h('div', { class: 'project-row__chips' },
+            h('span', { class: 'badge badge--outline', text: 'مفتوحة: ' + pr.open }),
+            pr.blocked ? h('span', { class: 'badge badge--danger' }, icon('octagon-alert'), 'متعثرة: ' + pr.blocked) : null,
+            pr.overdue ? h('span', { class: 'badge badge--warning' }, icon('hourglass'), 'متأخرة: ' + pr.overdue) : null
+          ) : null
         );
       }));
     }
-    return h('div', { class: 'card card--pad' },
-      h('div', { class: 'card__head' },
-        h('h2', { class: 'card__title section__title', text: 'نظرة على المشاريع' }),
-        h('a', { class: 'text-link', href: '#/projects' }, 'كل المشاريع', icon('arrow-left'))
-      ),
-      body
-    );
+    return panel({
+      key: 'projects', title: 'تقدّم المشاريع', desc: 'النسبة محسوبة من المهام المكتملة في كل مشروع.',
+      link: h('a', { class: 'text-link nowrap', href: '#/projects' }, 'كل المشاريع', icon('arrow-left'))
+    }, body);
   }
 
-  function followUpCard(now) {
-    var items = C.followUps(Store.state, now);
+  function followUpPanel(items) {
     var MAX = 6;
     var content;
     if (!items.length) {
@@ -871,19 +1018,10 @@
     } else {
       content = h('ul', null, items.slice(0, MAX).map(followUpItem));
       if (items.length > MAX) {
-        content = h('div', null, content, h('p', { class: 'xsmall muted', style: { 'margin-top': '12px' }, text: 'و' + (items.length - MAX) + ' عناصر أخرى.' }));
+        content = h('div', null, content, h('p', { class: 'xsmall muted', style: { 'margin-top': '12px' }, text: 'وعناصر أخرى: ' + (items.length - MAX) + '.' }));
       }
     }
-    return h('div', { class: 'card card--pad' },
-      h('div', { class: 'card__head' },
-        h('div', null,
-          h('h2', { class: 'card__title section__title' }, 'تحتاج متابعة'),
-          h('p', { class: 'section__desc', text: 'مرتبة حسب الأولوية لقائد الفريق.' })
-        ),
-        items.length ? h('span', { class: 'badge badge--warning', text: String(items.length) }) : null
-      ),
-      content
-    );
+    return panel({ key: 'follow', title: 'تحتاج متابعة', count: items.length || null, desc: 'مرتبة حسب الأولوية لقائد الفريق.' }, content);
   }
 
   function followUpItem(item) {
@@ -943,7 +1081,44 @@
     );
   }
 
-  function recentTasksSection() {
+  /** Quick access to endpoint reservations. */
+  function apiPanel() {
+    var s = Store.state;
+    var visible = {};
+    s.projects.forEach(function (p) { if (p.status !== 'archived') visible[p.id] = true; });
+    var active = s.reservations.filter(function (r) { return r.status === 'active' && visible[r.projectId]; })
+      .sort(function (a, b) { return Date.parse(b.createdAt) - Date.parse(a.createdAt); });
+    var MAX = 4;
+    var body;
+    if (!active.length) {
+      body = emptyState({ compact: true, icon: 'server', title: 'لا توجد حجوزات نشطة', text: 'كل المسارات متاحة حالياً.' });
+    } else {
+      body = h('div', null,
+        h('ul', { class: 'res-mini' }, active.slice(0, MAX).map(function (r) {
+          var d = devById(r.developerId);
+          var p = projectById(r.projectId);
+          return h('li', { class: 'res-mini__item' },
+            h('span', { class: 'method method--' + r.method, text: r.method }),
+            h('span', { class: 'res-mini__path truncate', title: r.path, text: r.path }),
+            h('p', { class: 'res-mini__meta' },
+              d ? avatar(d, 'xs') : null, h('span', { text: d ? d.name : '—' }),
+              h('span', { class: 'meta-sep', 'aria-hidden': 'true' }), h('span', { text: p ? p.name : '—' }),
+              h('span', { class: 'meta-sep', 'aria-hidden': 'true' }), timeEl(r.createdAt, 'حُجز '))
+          );
+        })),
+        active.length > MAX ? h('p', { class: 'xsmall muted', style: { 'margin-top': '8px' }, text: 'وحجوزات أخرى: ' + (active.length - MAX) + '.' }) : null
+      );
+    }
+    var actions = h('div', { class: 'panel__actions' },
+      s.projects.some(function (p) { return p.status !== 'archived'; })
+        ? h('button', { type: 'button', class: 'btn btn--soft', 'data-focus-key': 'dash-api-new', onclick: function () { openReservationDialog(); } }, icon('plus'), 'حجز مسار')
+        : null,
+      h('a', { class: 'btn btn--secondary', href: '#/endpoints' }, icon('server'), 'كل الحجوزات')
+    );
+    return panel({ key: 'api', title: 'حجوزات الـ API', count: active.length, desc: 'من يعمل على أي مسار الآن.' }, h('div', null, body, actions));
+  }
+
+  function recentPanel() {
     var tasks = Store.state.tasks.slice().sort(function (a, b) { return Date.parse(b.updatedAt) - Date.parse(a.updatedAt); }).slice(0, 5);
     var body;
     if (!tasks.length) {
@@ -952,15 +1127,15 @@
         action: Store.state.projects.length ? primaryButton('مهمة جديدة', 'plus', function () { openTaskDialog(); }, 'recent-new-task') : null
       });
     } else {
-      body = h('ul', null, tasks.map(function (t) {
+      body = h('ul', { class: 'timeline' }, tasks.map(function (t) {
         var dev = devById(t.assigneeId);
         var project = projectById(t.projectId);
         var due = dueInfo(t);
-        return h('li', { class: 'list-item' },
-          dev ? avatar(dev, 'sm') : null,
-          h('div', { class: 'list-item__body' },
-            h('p', { class: 'list-item__title truncate', text: t.title }),
-            h('p', { class: 'list-item__meta' },
+        return h('li', { class: 'timeline__item' },
+          dev ? avatar(dev, 'sm') : h('span'),
+          h('div', { style: { 'min-width': '0' } },
+            h('p', { class: 'timeline__title truncate', text: t.title }),
+            h('p', { class: 'timeline__meta' },
               h('span', { text: dev ? dev.name : '—' }), h('span', { class: 'meta-sep', 'aria-hidden': 'true' }),
               h('span', { text: project ? project.name : '—' }), h('span', { class: 'meta-sep', 'aria-hidden': 'true' }),
               h('span', { class: due.cls, text: due.text }), h('span', { class: 'meta-sep', 'aria-hidden': 'true' }),
@@ -971,15 +1146,10 @@
         );
       }));
     }
-    return h('section', { class: 'section' },
-      h('div', { class: 'card card--pad' },
-        h('div', { class: 'card__head' },
-          h('h2', { class: 'card__title section__title', text: 'آخر تحديثات المهام' }),
-          h('a', { class: 'text-link', href: '#/tasks' }, 'كل المهام', icon('arrow-left'))
-        ),
-        body
-      )
-    );
+    return panel({
+      key: 'recent', title: 'آخر تحديثات المهام', desc: 'حسب وقت آخر تعديل محفوظ في هذا المتصفح.',
+      link: h('a', { class: 'text-link nowrap', href: '#/tasks' }, 'كل المهام', icon('arrow-left'))
+    }, body);
   }
 
   /* ================================================================== */
@@ -1020,7 +1190,7 @@
 
   function projectCard(p) {
     var pr = C.projectProgress(Store.state, p.id, new Date());
-    return h('article', { class: 'card card--hover project-card' + (p.status === 'archived' ? ' project-card--archived' : ''), 'aria-labelledby': 'pc-' + p.id },
+    return h('article', { class: 'card card--hover project-card' + (p.status === 'archived' ? ' project-card--archived' : ''), 'aria-labelledby': 'pc-' + p.id, 'data-flash': 'project-' + p.id },
       h('div', { class: 'project-card__head' },
         h('span', { class: 'project-card__icon' }, icon(p.status === 'archived' ? 'archive' : 'folder')),
         h('div', { style: { 'min-width': '0', flex: '1' } },
@@ -1030,6 +1200,7 @@
           p.description ? h('p', { class: 'project-card__desc clamp-2', text: p.description }) : h('p', { class: 'project-card__desc', text: 'بدون وصف.' })
         )
       ),
+      projectRoles(p),
       h('div', null,
         h('div', { class: 'progress__row' },
           h('span', { text: pr.total ? 'المكتملة: ' + pr.done + ' من ' + pr.total : 'لا توجد مهام بعد' }),
@@ -1043,13 +1214,13 @@
       ),
       h('div', { class: 'project-card__foot' },
         pr.memberIds.length
-          ? h('div', { class: 'avatar-stack', role: 'img', 'aria-label': 'المشاركون: ' + pr.memberIds.map(function (id) { var d = devById(id); return d ? d.name : ''; }).join('، ') },
+          ? h('div', { class: 'avatar-stack', role: 'img', title: 'المشاركون في مهام المشروع', 'aria-label': 'المشاركون في مهام المشروع: ' + pr.memberIds.map(function (id) { var d = devById(id); return d ? d.name : ''; }).join('، ') },
             pr.memberIds.slice(0, 5).map(function (id) { var d = devById(id); return d ? avatar(d, 'sm') : null; }))
           : h('span', { class: 'xsmall muted', text: 'لا يوجد مشاركون بعد' }),
         h('div', { class: 'row', style: { gap: '2px' } },
           h('a', { class: 'text-link', href: '#/tasks?project=' + encodeURIComponent(p.id), style: { 'margin-inline-end': '6px' } }, 'المهام', icon('arrow-left')),
-          h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'تعديل مشروع ' + p.name, title: 'تعديل', 'data-focus-key': 'edit-project-' + p.id, onclick: function () { openProjectDialog(p.id); } }, icon('pencil')),
-          h('button', { type: 'button', class: 'icon-btn icon-btn--danger', 'aria-label': 'حذف مشروع ' + p.name, title: 'حذف', 'data-focus-key': 'delete-project-' + p.id, onclick: function () { deleteProject(p.id); } }, icon('trash'))
+          !allowed('canEditProject', p) ? null : h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'تعديل مشروع ' + p.name, title: 'تعديل', 'data-focus-key': 'edit-project-' + p.id, onclick: function () { openProjectDialog(p.id); } }, icon('pencil')),
+          !allowed('canDeleteProject', p) ? null : h('button', { type: 'button', class: 'icon-btn icon-btn--danger', 'aria-label': 'حذف مشروع ' + p.name, title: 'حذف', 'data-focus-key': 'delete-project-' + p.id, onclick: function () { deleteProject(p.id); } }, icon('trash'))
         )
       )
     );
@@ -1076,13 +1247,31 @@
     var existing = projectId ? projectById(projectId) : null;
     openDialog({
       title: existing ? 'تعديل المشروع' : 'مشروع جديد',
-      description: existing ? null : 'سيظهر المشروع لكل الفريق في هذا المتصفح، ويمكن إضافة المهام والحجوزات إليه.',
+      description: existing ? null : 'سيظهر المشروع لكل الفريق ' + SCOPE + '، ويمكن إضافة المهام والحجوزات إليه.',
       build: function (close) {
+        // A role that an older project never had may stay "not set" when editing;
+        // a role that is set can be changed but not cleared. New projects need both.
+        function roleField(key, placeholder) {
+          var current = existing && existing[key] && devById(existing[key]) ? existing[key] : '';
+          var optional = !!existing && !current;
+          return field({
+            name: key, label: ROLE_LABELS[key], optional: optional,
+            hint: optional ? 'غير محدد لهذا المشروع بعد. يمكنك تحديده الآن أو لاحقاً.' : null,
+            control: select(devOptions(optional ? 'غير محدد' : placeholder), current)
+          });
+        }
         var form = formShell(function (body) {
           body.append(h('div', { class: 'form' },
             requiredNote(),
             field({ name: 'name', label: 'اسم المشروع', control: input({ value: existing ? existing.name : '', maxlength: C.LIMITS.projectName[1] + 10, placeholder: 'مثال: تطبيق الحجوزات' }) }),
             field({ name: 'description', label: 'وصف قصير', optional: true, hint: 'حتى ' + C.LIMITS.projectDescription[1] + ' حرف.', control: textarea({ value: existing ? existing.description : '', maxlength: C.LIMITS.projectDescription[1] + 20 }) }),
+            h('fieldset', { class: 'fieldset' },
+              h('legend', { class: 'fieldset__legend' }, 'المسؤولية عن المشروع'),
+              h('p', { class: 'field__hint fieldset__hint' }, 'المطور الأساسي يتابع المشروع، والبديل يغطي عند غيابه. يمكن للشخص نفسه أن يحمل أدواراً في مشاريع أخرى. الأدوار لا تغيّر إسناد المهام الحالية ولا تمنح صلاحيات.'),
+              h('div', { class: 'form__grid' },
+                roleField('primaryDeveloperId', 'اختر المطور الأساسي'),
+                roleField('backupDeveloperId', 'اختر المطور البديل'))
+            ),
             field({
               name: 'status', label: 'الحالة', control: select(Object.keys(C.PROJECT_STATUS).map(function (k) { return { value: k, label: C.PROJECT_STATUS[k].label }; }), existing ? existing.status : 'active'),
               hint: 'المشاريع المؤرشفة لا تظهر في لوحة التحكم ولا تقبل مهاماً جديدة.'
@@ -1090,18 +1279,37 @@
           ));
         }, existing ? 'حفظ التغييرات' : 'إضافة المشروع', existing ? null : 'plus');
         $('[data-role=cancel]', form).addEventListener('click', function () { close(false); });
+        function validate(v) { return C.validateProject(v, Store.state, { editingId: projectId }); }
+        var backupCtrl = $('[name="backupDeveloperId"]', form);
         wireForm(form, {
-          validate: function (v) { return C.validateProject(v, Store.state, { editingId: projectId }); },
+          validate: validate,
+          // Show (or clear) the "same person for both roles" error as soon as
+          // both selectors have a value, without waiting for submit.
+          onInput: function (v, e) {
+            var n = e.target && e.target.name;
+            if (n !== 'primaryDeveloperId' && n !== 'backupDeveloperId') return;
+            if ((v.primaryDeveloperId && v.backupDeveloperId) || backupCtrl.getAttribute('aria-invalid') === 'true') {
+              renderFieldErrors(form, validate(v).errors, ['backupDeveloperId']);
+            }
+          },
           onValid: function (value) {
+            var newId = existing ? projectId : C.uid('prj');
+            // Roles only describe responsibility: tasks are never reassigned here.
             var res = Store.commit(function (st) {
               if (existing) {
                 var p = C.byId(st.projects, projectId);
                 p.name = value.name; p.description = value.description; p.status = value.status;
+                p.primaryDeveloperId = value.primaryDeveloperId;
+                p.backupDeveloperId = value.backupDeveloperId;
               } else {
-                st.projects.push({ id: C.uid('prj'), name: value.name, description: value.description, status: value.status, createdAt: new Date().toISOString() });
+                st.projects.push({
+                  id: newId, name: value.name, description: value.description, status: value.status, createdAt: new Date().toISOString(),
+                  primaryDeveloperId: value.primaryDeveloperId, backupDeveloperId: value.backupDeveloperId
+                });
               }
             });
             if (!res.ok) return res;
+            ui.flash = 'project-' + newId;
             if (!existing && ui.projectFilter !== 'all' && ui.projectFilter !== value.status) ui.projectFilter = 'all';
             render();
             close(true);
@@ -1122,7 +1330,7 @@
     confirmDialog({
       title: 'حذف المشروع «' + p.name + '»؟',
       message: [
-        'سيُحذف المشروع مع ' + count(nTasks, 'task') + ' و' + count(nRes, 'reservation') + ' مرتبطة به من بيانات هذا المتصفح، ولا يمكن التراجع.',
+        'سيُحذف المشروع مع ' + count(nTasks, 'task') + ' و' + count(nRes, 'reservation') + ' مرتبطة به من البيانات المحفوظة ' + SCOPE + '، ولا يمكن التراجع.',
         'إذا أردت الاحتفاظ بالسجل، غيّر حالته إلى «مؤرشف» بدلاً من الحذف.'
       ],
       confirmLabel: 'حذف المشروع', confirmIcon: 'trash', danger: true
@@ -1154,7 +1362,8 @@
       if (!ignoreStatus && f.status !== 'all' && t.status !== f.status) return false;
       if (q) {
         var p = projectById(t.projectId);
-        var hay = (t.title + ' ' + t.description + ' ' + t.blocker + ' ' + (p ? p.name : '')).toLocaleLowerCase('ar');
+        var eps = (t.endpoints || []).map(function (ep) { return ep.method + ' ' + ep.path + ' ' + ep.note; }).join(' ');
+        var hay = (t.title + ' ' + t.description + ' ' + t.blocker + ' ' + (p ? p.name : '') + ' ' + eps).toLocaleLowerCase('ar');
         if (hay.indexOf(q) === -1) return false;
       }
       return true;
@@ -1183,7 +1392,7 @@
     }
 
     // Toolbar (kept stable while typing so focus and caret are preserved)
-    var search = input({ type: 'search', value: ui.taskFilters.q, placeholder: 'ابحث في العناوين والأوصاف والعوائق', 'data-focus-key': 'task-search' });
+    var search = input({ type: 'search', value: ui.taskFilters.q, placeholder: 'ابحث في العناوين والأوصاف والعوائق والمسارات', 'data-focus-key': 'task-search' });
     var projectSel = select(projectOptions('كل المشاريع', true), ui.taskFilters.project, { 'data-focus-key': 'task-filter-project' });
     var assigneeSel = select(devOptions('كل الأعضاء'), ui.taskFilters.assignee, { 'data-focus-key': 'task-filter-assignee' });
     var clearBtn = h('button', { type: 'button', class: 'btn btn--secondary', 'data-focus-key': 'task-clear' }, icon('x'), 'مسح الفلاتر');
@@ -1270,10 +1479,10 @@
     var project = projectById(t.projectId);
     var due = dueInfo(t);
     var statusSel = select(Object.keys(C.TASK_STATUS).map(function (k) { return { value: k, label: C.TASK_STATUS[k].label }; }), t.status, {
-      'aria-label': 'حالة المهمة: ' + t.title, 'data-focus-key': 'status-' + t.id,
+      'aria-label': 'حالة المهمة: ' + t.title, 'data-focus-key': 'status-' + t.id, disabled: !allowed('canEditTask', t),
       onchange: function (e) { changeTaskStatus(t.id, e.target.value, e.target); }
     });
-    return h('li', { class: 'card task task--' + t.status },
+    return h('li', { class: 'card task task--' + t.status, 'data-flash': 'task-' + t.id },
       h('div', { class: 'task__main' },
         h('h3', { class: 'task__title', text: t.title }),
         t.description ? h('p', { class: 'task__desc clamp-2', text: t.description }) : null,
@@ -1282,13 +1491,15 @@
           h('span', { class: 'meta-item' }, icon('folder'), project ? project.name : '—'),
           h('span', { class: 'meta-item' }, dev ? avatar(dev, 'xs') : null, dev ? dev.name : '—'),
           h('span', { class: 'meta-item ' + due.cls }, icon(due.overdue ? 'hourglass' : 'calendar'), due.text),
+          estimateItem(t),
           h('span', { class: 'meta-item' }, icon('clock'), timeEl(t.updatedAt, 'آخر تحديث '))
-        )
+        ),
+        taskApisSummary(t)
       ),
       h('div', { class: 'task__side' },
         h('div', { class: 'task__status' }, statusSel),
-        h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'تعديل المهمة: ' + t.title, title: 'تعديل', 'data-focus-key': 'edit-task-' + t.id, onclick: function () { openTaskDialog(t.id); } }, icon('pencil')),
-        h('button', { type: 'button', class: 'icon-btn icon-btn--danger', 'aria-label': 'حذف المهمة: ' + t.title, title: 'حذف', 'data-focus-key': 'delete-task-' + t.id, onclick: function () { deleteTask(t.id); } }, icon('trash'))
+        !allowed('canEditTask', t) ? null : h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'تعديل المهمة: ' + t.title, title: 'تعديل', 'data-focus-key': 'edit-task-' + t.id, onclick: function () { openTaskDialog(t.id); } }, icon('pencil')),
+        !allowed('canDeleteTask', t) ? null : h('button', { type: 'button', class: 'icon-btn icon-btn--danger', 'aria-label': 'حذف المهمة: ' + t.title, title: 'حذف', 'data-focus-key': 'delete-task-' + t.id, onclick: function () { deleteTask(t.id); } }, icon('trash'))
       ),
       t.status === 'blocked' ? h('div', { class: 'task__blocker' }, icon('octagon-alert'),
         h('p', null, h('strong', null, 'العائق: '), t.blocker)) : null
@@ -1302,6 +1513,7 @@
       openBlockerDialog(task, function (ok) { if (!ok && selectEl && selectEl.isConnected) selectEl.value = task.status; });
       return;
     }
+    ui.flash = 'task-' + taskId;
     save(function (st) {
       var i = st.tasks.findIndex(function (x) { return x.id === taskId; });
       st.tasks[i] = C.withStatus(st.tasks[i], status, '', new Date());
@@ -1333,6 +1545,7 @@
             });
             if (!res.ok) return res;
             saved = true;
+            ui.flash = 'task-' + task.id;
             render();
             close(true);
             toast('تم تعيين «' + task.title + '» كمتعثرة، وسيظهر العائق للفريق.', 'warning');
@@ -1342,6 +1555,383 @@
         return form;
       }
     });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* API entries linked to a task                                        */
+  /* ------------------------------------------------------------------ */
+  // A task's API entries are its own copies ({ method, path, note,
+  // reservationId }). Linking or removing one never reserves, releases or
+  // deletes anything: reservations are managed only on the API page.
+
+  function methodBadge(m) { return h('span', { class: 'method method--' + m, text: m }); }
+
+  /** A path for display: always left-to-right, wraps after "/" when long. */
+  function epPath(path, extraClass) {
+    return h('bdi', { class: 'ep-path' + (extraClass ? ' ' + extraClass : ''), dir: 'ltr' }, pathNodes(path));
+  }
+
+  /** Shared mode needs the server migration that stores task entries. */
+  function endpointsEnabled() { return !shared || !!(Store.features && Store.features.taskEndpoints); }
+
+  /** Who holds an active reservation on this endpoint now (any scope). Display only. */
+  function reservationNote(projectId, ep) {
+    var active = C.activeReservationsFor(Store.state, projectId, ep);
+    if (!active.length) return h('span', { class: 'ep-res ep-res--free' }, icon('unlock', 'icon--sm'), 'لا يوجد حجز نشط على هذا المسار');
+    return h('span', { class: 'ep-res' }, icon('lock', 'icon--sm'),
+      h('span', null, 'محجوز: ' + active.map(function (r) {
+        var d = devById(r.developerId);
+        return (d ? d.name : '—') + ' — «' + r.scope + '»';
+      }).join('، ')));
+  }
+
+  /**
+   * The "APIs linked to this task" section of the task form.
+   * cfg: { entries, projectId, taskId, projectSelect }
+   * Returns { el, value(), pending(), markItems(items) }.
+   */
+  function endpointEditor(cfg) {
+    var legendText = 'واجهات API المرتبطة بالمهمة';
+    if (!endpointsEnabled()) {
+      return {
+        el: h('div', { class: 'ep-editor' },
+          h('h3', { class: 'ep-title' }, icon('server'), legendText),
+          h('div', { class: 'callout' }, icon('info'), h('div', { class: 'callout__body' },
+            h('p', null, 'ربط الواجهات بالمهام غير مفعّل بعد على خادم الفريق (يلزم تحديث قاعدة البيانات). بقية حقول المهمة تُحفظ كالمعتاد، وأي واجهات مرتبطة سابقاً تبقى كما هي.')))),
+        value: function () { return undefined; },
+        pending: function () { return false; },
+        markItems: function () {}
+      };
+    }
+
+    var entries = (cfg.entries || []).map(function (e) {
+      return { method: e.method, path: e.path, note: e.note || '', reservationId: e.reservationId || null };
+    });
+    var projectId = cfg.projectId;
+    var pendingProject = null;
+    var itemErrors = {};
+    var p = 'ep' + (++fieldSeq);
+    var MAX = C.LIMITS.taskEndpoints;
+
+    function key(e) { return C.endpointKey(e.method, e.path); }
+    function indexOfKey(k) { for (var i = 0; i < entries.length; i++) if (key(entries[i]) === k) return i; return -1; }
+    function label(e) { return C.endpointLabel(e); }
+
+    var live = h('p', { class: 'sr-only', 'aria-live': 'polite', 'aria-atomic': 'true' });
+    function announce(text) { live.textContent = ''; setTimeout(function () { live.textContent = text; }, 30); }
+    // Lets the task form re-check itself (wireForm listens to named controls).
+    function poke() { if (cfg.projectSelect) cfg.projectSelect.dispatchEvent(new Event('input', { bubbles: true })); }
+
+    /* Selected entries */
+    var countBadge = h('span', { class: 'badge badge--primary' });
+    var selHeading = h('h4', { class: 'ep-sub', id: p + '-sel', tabindex: '-1' }, 'المرتبطة بهذه المهمة', countBadge);
+    var selList = h('ul', { class: 'ep-list', 'aria-labelledby': p + '-sel' });
+    var selEmpty = h('p', { class: 'ep-empty' }, icon('info', 'icon--sm'), 'لم تُربط أي واجهة بعد. احفظ المهمة بدون واجهات إن لم تكن ذات صلة.');
+
+    function renderSelected(newKey) {
+      countBadge.textContent = String(entries.length);
+      selEmpty.hidden = entries.length > 0;
+      selList.hidden = !entries.length;
+      selList.replaceChildren.apply(selList, entries.map(function (e, i) {
+        var hid = p + '-i' + i;
+        var noteInput = input({
+          id: hid + '-note', value: e.note, maxlength: C.LIMITS.endpointNote[1],
+          placeholder: 'ما المطلوب في هذه الواجهة ضمن المهمة؟', 'aria-describedby': hid
+        });
+        noteInput.addEventListener('input', function () { e.note = noteInput.value; });
+        return h('li', { class: 'ep-item' + (key(e) === newKey && !reducedMotion.matches ? ' ep-item--new' : '') + (itemErrors[i] ? ' ep-item--invalid' : '') },
+          h('div', { class: 'ep-item__head' },
+            h('div', { class: 'ep-endpoint', id: hid }, methodBadge(e.method), epPath(e.path)),
+            h('button', {
+              type: 'button', class: 'btn btn--sm btn--secondary ep-remove',
+              'aria-label': 'إزالة ' + e.method + ' ' + e.path + ' من المهمة',
+              onclick: function () { removeAt(i); }
+            }, icon('x', 'icon--sm'), 'إزالة')
+          ),
+          h('div', { class: 'ep-item__meta' }, reservationNote(projectId, e)),
+          h('label', { class: 'field__label ep-item__label', for: hid + '-note' }, 'ملاحظة العمل', h('span', { class: 'field__opt' }, '(اختياري)')),
+          noteInput,
+          itemErrors[i] ? h('p', { class: 'ep-error' }, icon('alert'), h('span', { text: itemErrors[i] })) : null
+        );
+      }));
+    }
+
+    function removeAt(i) {
+      var removed = entries.splice(i, 1)[0];
+      itemErrors = {};
+      renderSelected();
+      renderCatalog();
+      announce('أُزيلت ' + label(removed) + ' من المهمة. المتبقي: ' + count(entries.length, 'endpoint') + '.');
+      var buttons = $all('.ep-remove', selList);
+      var next = buttons[i] || buttons[i - 1];
+      if (next) next.focus(); else selHeading.focus();
+      poke();
+    }
+
+    function add(e) {
+      if (entries.length >= MAX) return 'وصلت إلى الحد الأقصى (' + MAX + ' واجهة لكل مهمة). قسّم الميزة إلى مهام أصغر.';
+      var at = indexOfKey(key(e));
+      if (at !== -1) return 'هذه الواجهة مرتبطة بالمهمة بالفعل: ' + label(entries[at]) + '. عدّل ملاحظتها في القائمة بدلاً من إضافتها مرة أخرى.';
+      entries.push(e);
+      renderSelected(key(e));
+      announce('أُضيفت ' + label(e) + ' إلى المهمة. المجموع: ' + count(entries.length, 'endpoint') + '.');
+      poke();
+      return '';
+    }
+
+    /* Known endpoints of the project (reservations and other tasks) */
+    var notice = h('p', { class: 'ep-error', 'aria-live': 'polite' });
+    var search = input({ type: 'search', id: p + '-q', placeholder: 'مثال: login أو POST', 'aria-controls': p + '-opts', spellcheck: 'false' });
+    var searchWrap = h('div', { class: 'field ep-search' },
+      h('label', { class: 'field__label', for: p + '-q' }, 'ابحث في واجهات المشروع'),
+      h('div', { class: 'input-icon' }, icon('search'), search));
+    var options = h('ul', { class: 'ep-options', id: p + '-opts', 'aria-labelledby': p + '-cat' });
+    var catalogEmpty = h('div', { class: 'ep-catalog-empty' });
+    var picker = h('div', { class: 'ep-section' },
+      h('h4', { class: 'ep-sub', id: p + '-cat' }, 'واجهات معروفة في المشروع'),
+      h('p', { class: 'field__hint' }, 'من حجوزات المشروع (النشطة والمحرَّرة) ومن مهامه الأخرى. التحديد يربطها بهذه المهمة فقط ولا يحجزها.'),
+      searchWrap, notice, options, catalogEmpty);
+
+    search.addEventListener('input', function () { renderCatalog(); });
+    search.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
+
+    function renderCatalog() {
+      var project = projectById(projectId);
+      var cat = C.projectEndpointCatalog(Store.state, projectId, cfg.taskId);
+      var q = C.cleanText(search.value).toLowerCase();
+      var list = q ? cat.filter(function (c) { return (c.method + ' ' + c.path).toLowerCase().indexOf(q) !== -1; }) : cat;
+      searchWrap.hidden = cat.length < 2;
+      catalogEmpty.replaceChildren();
+      if (!cat.length) {
+        catalogEmpty.append(h('div', { class: 'ep-empty-state' },
+          h('span', { class: 'ep-empty-state__icon', 'aria-hidden': 'true' }, icon('server')),
+          h('div', null,
+            h('p', { class: 'ep-empty-state__title' }, 'لا توجد واجهات معروفة في «' + (project ? project.name : '') + '» بعد'),
+            h('p', { class: 'field__hint' }, 'أضف الواجهات التي تحتاجها المهمة يدوياً، مع ملاحظة عن العمل المطلوب في كل منها.'),
+            h('button', { type: 'button', class: 'btn btn--sm btn--soft', onclick: function () { mPath.focus(); } }, icon('plus', 'icon--sm'), 'إضافة واجهة يدوياً'))));
+      } else if (!list.length) {
+        catalogEmpty.append(h('p', { class: 'ep-empty' }, icon('search', 'icon--sm'), 'لا توجد واجهات تطابق بحثك. أضفها يدوياً إن لم تكن مسجلة.'));
+      }
+      options.hidden = !list.length;
+      options.replaceChildren.apply(options, list.map(function (c, n) {
+        var id = p + '-c' + n;
+        var cb = h('input', { type: 'checkbox', id: id, class: 'ep-check' });
+        cb.checked = indexOfKey(c.key) !== -1;
+        cb.addEventListener('change', function () {
+          notice.replaceChildren();
+          if (cb.checked) {
+            var err = add({ method: c.method, path: c.path, note: '', reservationId: c.reservationId });
+            if (err) { cb.checked = false; notice.append(icon('alert'), h('span', { text: err })); }
+          } else {
+            var at = indexOfKey(c.key);
+            if (at !== -1) {
+              var removed = entries.splice(at, 1)[0];
+              itemErrors = {};
+              renderSelected();
+              announce('أُزيلت ' + label(removed) + ' من المهمة.');
+              poke();
+            }
+          }
+        });
+        var meta = [];
+        if (c.active.length) meta.push(reservationNote(projectId, c));
+        else meta.push(h('span', { class: 'ep-res ep-res--free' }, icon('unlock', 'icon--sm'), c.released ? 'حجز سابق محرَّر' : 'غير محجوزة'));
+        if (c.taskIds.length) meta.push(h('span', null, icon('tasks', 'icon--sm'), 'في مهام أخرى: ' + c.taskIds.length));
+        return h('li', { class: 'ep-option' },
+          cb,
+          h('label', { for: id, class: 'ep-option__label' },
+            h('span', { class: 'ep-endpoint' }, methodBadge(c.method), epPath(c.path)),
+            h('span', { class: 'ep-option__meta' }, meta)));
+      }));
+    }
+
+    /* Manual entry */
+    var mMethod = select(C.HTTP_METHODS.map(function (m) { return { value: m, label: m }; }), 'GET', { dir: 'ltr', id: p + '-m' });
+    var mMethodWrap = h('div', { class: 'method-select', 'data-method': 'GET' }, mMethod);
+    mMethod.addEventListener('change', function () { mMethodWrap.setAttribute('data-method', mMethod.value); });
+    var mError = h('p', { class: 'ep-error', id: p + '-err', 'aria-live': 'polite' });
+    var mPath = input({
+      class: 'input input--ltr', dir: 'ltr', id: p + '-p', placeholder: '/api/v1/auth/login', spellcheck: 'false',
+      autocapitalize: 'off', maxlength: C.LIMITS.path[1] + 10, 'aria-describedby': p + '-ph ' + p + '-err'
+    });
+    var mNote = input({ id: p + '-n', maxlength: C.LIMITS.endpointNote[1], placeholder: 'مثال: إرسال بيانات الدخول ومعالجة الأخطاء' });
+    var mAdd = h('button', { type: 'button', class: 'btn btn--soft ep-add' }, icon('plus'), 'إضافة إلى المهمة');
+    function addManual() {
+      var e = { method: mMethod.value, path: C.cleanText(mPath.value), note: C.cleanText(mNote.value), reservationId: null };
+      var err = C.validatePathFormat(e.path) || add(e);
+      mError.replaceChildren();
+      if (err) {
+        mError.append(icon('alert'), h('span', { text: err }));
+        mPath.setAttribute('aria-invalid', 'true');
+        mPath.focus();
+        return;
+      }
+      mPath.removeAttribute('aria-invalid');
+      mPath.value = '';
+      mNote.value = '';
+      renderCatalog();
+      mPath.focus();
+    }
+    mAdd.addEventListener('click', addManual);
+    [mPath, mNote].forEach(function (el) {
+      // Enter adds the endpoint instead of submitting the whole task.
+      el.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); addManual(); } });
+    });
+    mPath.addEventListener('input', function () {
+      if (mPath.getAttribute('aria-invalid') === 'true' && !C.validatePathFormat(mPath.value)) { mPath.removeAttribute('aria-invalid'); mError.replaceChildren(); }
+    });
+    var manual = h('div', { class: 'ep-section ep-manual' },
+      h('h4', { class: 'ep-sub' }, 'إضافة واجهة يدوياً'),
+      h('div', { class: 'ep-manual__row' },
+        h('div', { class: 'field ep-manual__method' }, h('label', { class: 'field__label', for: p + '-m' }, 'الطريقة'), mMethodWrap),
+        h('div', { class: 'field' }, h('label', { class: 'field__label', for: p + '-p' }, 'المسار'), mPath,
+          h('p', { class: 'field__hint', id: p + '-ph' }, 'بدون النطاق أو معاملات الاستعلام، مثل ', h('bdi', { class: 'ltr', dir: 'ltr', text: '/api/v1/orders/{id}' }), '.'))),
+      h('div', { class: 'field' }, h('label', { class: 'field__label', for: p + '-n' }, 'ملاحظة العمل', h('span', { class: 'field__opt' }, '(اختياري)')), mNote),
+      mError,
+      h('div', null, mAdd));
+
+    /* Changing the task's project */
+    var decision = h('div', { class: 'callout callout--warning ep-decision', role: 'alert', hidden: true });
+    function setPendingUi() {
+      var waiting = !!pendingProject;
+      decision.hidden = !waiting;
+      picker.hidden = waiting;
+      manual.hidden = waiting;
+    }
+    function resolve(choice) {
+      var to = projectById(pendingProject);
+      if (choice === 'revert') {
+        cfg.projectSelect.value = projectId;
+        pendingProject = null;
+        setPendingUi();
+        cfg.projectSelect.focus();
+        announce('أُعيد المشروع السابق. الواجهات المحددة لم تتغير.');
+        poke();
+        return;
+      }
+      if (choice === 'keep') {
+        // Kept as the task's own entries; links to the old project's reservations are dropped.
+        entries.forEach(function (e) { e.reservationId = null; });
+        announce('أُبقيت ' + count(entries.length, 'endpoint') + ' مع المهمة في «' + (to ? to.name : '') + '».');
+      } else {
+        entries = [];
+        announce('أُزيلت الواجهات المحددة من المهمة.');
+      }
+      projectId = pendingProject;
+      pendingProject = null;
+      itemErrors = {};
+      setPendingUi();
+      renderSelected();
+      renderCatalog();
+      selHeading.focus();
+      poke();
+    }
+    function onProjectChange() {
+      var next = cfg.projectSelect.value;
+      if (!next || next === projectId) { pendingProject = null; setPendingUi(); return; }
+      if (!entries.length) { projectId = next; pendingProject = null; setPendingUi(); renderCatalog(); return; }
+      pendingProject = next;
+      var from = projectById(projectId), to = projectById(next);
+      decision.replaceChildren(icon('alert'), h('div', { class: 'callout__body' },
+        h('p', null, h('strong', null, 'غيّرت المشروع، والواجهات المحددة تتبع المشروع السابق.')),
+        h('p', null, 'في المهمة ' + count(entries.length, 'endpoint') + ' من «' + (from ? from.name : '') + '». لن يُحذف شيء قبل أن تختار:'),
+        h('div', { class: 'callout__actions' },
+          h('button', { type: 'button', class: 'btn btn--sm btn--secondary', onclick: function () { resolve('keep'); } }, 'إبقاؤها مع المهمة في «' + (to ? to.name : '') + '»'),
+          h('button', { type: 'button', class: 'btn btn--sm btn--secondary', onclick: function () { resolve('drop'); } }, icon('trash', 'icon--sm'), 'إزالتها من المهمة'),
+          h('button', { type: 'button', class: 'btn btn--sm btn--secondary', onclick: function () { resolve('revert'); } }, 'التراجع عن تغيير المشروع')),
+        h('p', { class: 'field__hint' }, 'عند الإبقاء تبقى الطرق والمسارات والملاحظات كما هي، ويُلغى فقط ربطها بحجوزات المشروع السابق. لا يُحجز أو يُحرَّر أي مسار.')));
+      setPendingUi();
+      poke();
+    }
+    if (cfg.projectSelect) cfg.projectSelect.addEventListener('change', onProjectChange);
+
+    var el = h('section', { class: 'ep-editor', 'data-field': 'endpoints', 'aria-labelledby': p + '-title' },
+      h('h3', { class: 'ep-title', id: p + '-title' }, icon('server'), legendText, h('span', { class: 'field__opt' }, '(اختياري)')),
+      h('p', { class: 'field__hint' }, 'للمهمة التي تمثل ميزة كاملة: اربط كل واجهة تحتاجها مع ملاحظة عن العمل المطلوب. الربط لا يحجز المسار؛ الحجز إجراء منفصل من صفحة واجهات API.'),
+      h('p', { class: 'field__error', id: p + '-error' }),
+      decision,
+      h('div', { class: 'ep-section' }, selHeading, selEmpty, selList),
+      picker,
+      manual,
+      live);
+
+    renderSelected();
+    renderCatalog();
+
+    return {
+      el: el,
+      value: function () { return entries.map(function (e) { return { method: e.method, path: e.path, note: e.note, reservationId: e.reservationId }; }); },
+      pending: function () { return !!pendingProject; },
+      markItems: function (items) {
+        var next = {};
+        (items || []).forEach(function (it) { next[it.index] = it.message; });
+        if (JSON.stringify(next) === JSON.stringify(itemErrors)) return;
+        itemErrors = next;
+        renderSelected();
+      }
+    };
+  }
+
+  /** All API entries of a task, with current reservation holders (read-only view). */
+  function openTaskApis(taskId) {
+    var t = taskById(taskId);
+    if (!t) return;
+    var project = projectById(t.projectId);
+    var canReserve = project && project.status !== 'archived' && (!shared || Store.canWrite());
+    openDialog({
+      title: 'واجهات API — ' + t.title,
+      description: (project ? 'المشروع: ' + project.name + ' · ' : '') + count(t.endpoints.length, 'endpoint') + '. الربط بالمهمة لا يعني حجز المسار.',
+      size: 'lg',
+      dismissOnBackdrop: true,
+      initialFocus: '[data-role=cancel]',
+      build: function (close) {
+        var body = h('div', { class: 'dialog__body' },
+          t.endpoints.length ? h('ol', { class: 'ep-list ep-list--read' }, t.endpoints.map(function (ep) {
+            var source = ep.reservationId ? C.byId(Store.state.reservations, ep.reservationId) : null;
+            var active = C.activeReservationsFor(Store.state, t.projectId, ep);
+            return h('li', { class: 'ep-item' },
+              h('div', { class: 'ep-endpoint' }, methodBadge(ep.method), epPath(ep.path)),
+              ep.note ? h('p', { class: 'ep-item__note' }, ep.note) : h('p', { class: 'ep-item__note muted' }, 'بدون ملاحظة.'),
+              h('div', { class: 'ep-item__meta' },
+                reservationNote(t.projectId, ep),
+                source && source.status === 'released' ? h('span', null, icon('info', 'icon--sm'), 'الحجز الذي أُخذت منه محرَّر الآن؛ تفاصيل الواجهة محفوظة في المهمة.') : null),
+              !active.length && canReserve ? h('div', null, h('button', {
+                type: 'button', class: 'btn btn--sm btn--secondary',
+                'aria-label': 'حجز ' + ep.method + ' ' + ep.path,
+                onclick: function () {
+                  close(false);
+                  setTimeout(function () { openReservationDialog({ projectId: t.projectId, method: ep.method, path: ep.path }); }, reducedMotion.matches ? 0 : 260);
+                }
+              }, icon('lock', 'icon--sm'), 'حجز هذا المسار…')) : null);
+          })) : emptyState({ icon: 'server', title: 'لا توجد واجهات مرتبطة', text: 'أضف واجهات من نافذة تعديل المهمة.' }));
+        var foot = h('div', { class: 'dialog__foot' },
+          allowed('canEditTask', t) ? h('button', {
+            type: 'button', class: 'btn btn--primary',
+            onclick: function () { close(false); setTimeout(function () { openTaskDialog(t.id); }, reducedMotion.matches ? 0 : 260); }
+          }, icon('pencil'), 'تعديل المهمة') : null,
+          h('button', { type: 'button', class: 'btn btn--secondary', 'data-role': 'cancel', onclick: function () { close(false); } }, 'إغلاق'));
+        return h('div', { class: 'dialog__content' }, body, foot);
+      }
+    });
+  }
+
+  /** Compact summary on a task card: count, the first few endpoints, and access to all. */
+  function taskApisSummary(t) {
+    var eps = t.endpoints || [];
+    if (!eps.length) return null;
+    var SHOWN = 3;
+    return h('div', { class: 'task__apis' },
+      // The number follows Arabic text and is isolated, so "API" and ":" cannot reorder it.
+      h('span', { class: 'task__apis-label' }, icon('server', 'icon--sm'), h('span', null, 'واجهات API المرتبطة: ', h('bdi', { text: String(eps.length) }))),
+      h('ul', { class: 'task__apis-list' }, eps.slice(0, SHOWN).map(function (ep) {
+        return h('li', { class: 'task__api', title: ep.method + ' ' + ep.path + (ep.note ? ' — ' + ep.note : '') },
+          methodBadge(ep.method), h('bdi', { class: 'task__api-path', dir: 'ltr', text: ep.path }));
+      })),
+      h('button', {
+        type: 'button', class: 'btn btn--sm btn--soft task__apis-more', 'data-focus-key': 'task-apis-' + t.id,
+        'aria-label': 'عرض واجهات المهمة: ' + t.title + ' (' + count(eps.length, 'endpoint') + ')',
+        onclick: function () { openTaskApis(t.id); }
+      }, eps.length > SHOWN ? 'عرض الكل (+' + (eps.length - SHOWN) + ')' : 'التفاصيل'));
   }
 
   function openTaskDialog(taskId) {
@@ -1361,9 +1951,12 @@
       due: C.addDays(today, 3)
     };
 
+    var dialogOpen = true;
     openDialog({
       title: existing ? 'تعديل المهمة' : 'مهمة جديدة',
-      description: existing ? null : 'حدّد المشروع والمسؤول وتاريخ الإنجاز المتوقع. التوفر لا يتغير تلقائياً عند إسناد مهمة.',
+      description: existing ? null : 'حدّد المشروع والمسؤول وتاريخ الإنجاز المتوقع والوقت المقدر للعمل. التوفر لا يتغير تلقائياً عند إسناد مهمة.',
+      size: 'lg',
+      onClose: function () { dialogOpen = false; },
       build: function (close) {
         var statusCtrl = select(Object.keys(C.TASK_STATUS).map(function (k) { return { value: k, label: C.TASK_STATUS[k].label }; }), defaults.status);
         var blockerField = field({
@@ -1376,40 +1969,121 @@
           if (!blockerField.hidden) $('textarea', blockerField).focus();
         });
         var dueCtrl = input({ type: 'date', value: defaults.due, min: existing && existing.due < today ? null : today, max: C.addDays(today, 730) });
+
+        // Estimated effort, typed in hours. An older task without an estimate
+        // keeps it empty (optional) until someone supplies one.
+        var hasEstimate = existing && C.isValidEstimateMinutes(existing.estimateMinutes);
+        var estimateOptional = !!existing && !hasEstimate;
+        var estimateCtrl = input({
+          value: hasEstimate ? C.estimateToHours(existing.estimateMinutes) : '',
+          inputmode: 'decimal', class: 'input input--num', maxlength: 12, placeholder: 'مثال: 1.5'
+        });
+        var estimatePreview = h('p', { class: 'estimate-preview', 'aria-live': 'polite' });
+        function updateEstimatePreview() {
+          var parsed = C.parseEstimateHours(estimateCtrl.value);
+          estimatePreview.replaceChildren();
+          if (parsed.minutes) estimatePreview.append(icon('timer'), 'أي ' + C.formatEstimate(parsed.minutes));
+        }
+        estimateCtrl.addEventListener('input', updateEstimatePreview);
+        updateEstimatePreview();
+        var estimateField = field({
+          name: 'estimate', label: 'الوقت المقدر (بالساعات)', optional: estimateOptional,
+          hint: estimateOptional
+            ? 'لم يُحدَّد لهذه المهمة بعد. أضفه الآن أو اتركه فارغاً. أرباع الساعة مسموحة: 0.25 = 15 دقيقة.'
+            : 'تقدير لحجم العمل، منفصل عن تاريخ الإنجاز. أرباع الساعة مسموحة: 0.25 = 15 دقيقة، 1.5 = ساعة ونصف.',
+          control: estimateCtrl
+        });
+        estimateField.insertBefore(estimatePreview, $('.field__hint', estimateField));
+        var projectCtrl = select(projectOptions('اختر المشروع', false, existing ? existing.projectId : null), defaults.projectId);
+        var apis = endpointEditor({
+          entries: existing ? existing.endpoints : [],
+          projectId: defaults.projectId,
+          taskId: existing ? existing.id : null,
+          projectSelect: projectCtrl
+        });
         var form = formShell(function (body) {
           body.append(h('div', { class: 'form' },
             requiredNote(),
             field({ name: 'title', label: 'عنوان المهمة', control: input({ value: defaults.title, maxlength: C.LIMITS.taskTitle[1] + 10, placeholder: 'مثال: شاشة تفاصيل الطلب' }) }),
             field({ name: 'description', label: 'الوصف', optional: true, control: textarea({ value: defaults.description, maxlength: C.LIMITS.taskDescription[1] + 20 }) }),
             h('div', { class: 'form__grid' },
-              field({ name: 'projectId', label: 'المشروع', control: select(projectOptions('اختر المشروع', false, existing ? existing.projectId : null), defaults.projectId) }),
+              field({ name: 'projectId', label: 'المشروع', control: projectCtrl }),
               field({ name: 'assigneeId', label: 'المسؤول', control: select(devOptions('اختر عضو الفريق'), defaults.assigneeId) }),
               field({ name: 'due', label: 'تاريخ الإنجاز المتوقع', control: dueCtrl }),
+              estimateField,
               field({ name: 'status', label: 'الحالة', control: statusCtrl }),
               blockerField
-            )
+            ),
+            apis.el
           ));
         }, existing ? 'حفظ التغييرات' : 'إضافة المهمة', existing ? null : 'plus');
         $('[data-role=cancel]', form).addEventListener('click', function () { close(false); });
+
+        // Shared mode: the dialog stays open until the server has stored the
+        // task and its API entries together. If it refuses, nothing is kept on
+        // the server and everything typed here stays on screen.
+        var busy = false;
+        var submitBtn = $('[data-role=submit]', form);
+        var submitLabel = submitBtn.textContent;
+        function setBusy(on) {
+          busy = on;
+          submitBtn.disabled = on;
+          submitBtn.setAttribute('aria-busy', on ? 'true' : 'false');
+          submitBtn.lastChild.textContent = on ? 'جارٍ الحفظ…' : submitLabel;
+        }
+        function done(value) {
+          ui.flash = 'task-' + (existing ? existing.id : value.id);
+          render();
+          close(true);
+          var dev = devById(value.assigneeId);
+          var n = (value.endpoints || []).length;
+          toast(existing ? 'تم حفظ تغييرات المهمة.' : 'تمت إضافة «' + value.title + '» وإسنادها إلى ' + (dev ? dev.name : '') + (n ? ' مع ' + count(n, 'endpoint') : '') + '.');
+          if (shared) Store.refresh();
+        }
+
         wireForm(form, {
-          validate: function (v) { return C.validateTask(v, Store.state, { now: new Date(), existing: existing }); },
+          isBusy: function () { return busy; },
+          validate: function (v) {
+            var given = apis.value();
+            if (given !== undefined) v.endpoints = given;
+            var r = C.validateTask(v, Store.state, { now: new Date(), existing: existing });
+            apis.markItems(given !== undefined ? C.validateTaskEndpoints(given, Store.state, r.value.projectId).items : []);
+            if (apis.pending()) {
+              r.errors.endpoints = 'غيّرت المشروع: اختر ما يحدث للواجهات المحددة (إبقاؤها، أو إزالتها، أو التراجع عن تغيير المشروع).';
+              r.ok = false;
+            }
+            return r;
+          },
           onValid: function (value) {
             var nowIso = new Date().toISOString();
+            var newId = existing ? existing.id : C.uid('tsk');
             var res = Store.commit(function (st) {
               if (existing) {
                 var t = C.byId(st.tasks, existing.id);
-                var changed = ['title', 'description', 'projectId', 'assigneeId', 'due', 'status', 'blocker'].some(function (k) { return t[k] !== value[k]; });
+                var changed = ['title', 'description', 'projectId', 'assigneeId', 'due', 'status', 'blocker', 'estimateMinutes', 'endpoints'].some(function (k) {
+                  return JSON.stringify(t[k] === undefined ? null : t[k]) !== JSON.stringify(value[k] === undefined ? null : value[k]);
+                });
                 Object.assign(t, value);
                 if (changed) t.updatedAt = nowIso;
               } else {
-                st.tasks.push(Object.assign({ id: C.uid('tsk'), createdAt: nowIso, updatedAt: nowIso }, value));
+                st.tasks.push(Object.assign({ id: newId, createdAt: nowIso, updatedAt: nowIso }, value));
+              }
+            }, {
+              onFail: function (err, message) {
+                if (!dialogOpen) { notifyError(message); return; }
+                setBusy(false);
+                var extra = err && err.kind === 'conflict' ? ' ما كتبته باقٍ هنا: انسخ ما تحتاجه ثم أغلق النافذة لعرض أحدث نسخة.' : ' ما كتبته باقٍ هنا ولم يُحفظ أي جزء منه.';
+                renderErrorSummary(form, { _form: message + extra }, true);
               }
             });
             if (!res.ok) return res;
-            render();
-            close(true);
-            var dev = devById(value.assigneeId);
-            toast(existing ? 'تم حفظ تغييرات المهمة.' : 'تمت إضافة «' + value.title + '» وإسنادها إلى ' + (dev ? dev.name : '') + '.');
+            var saved = Object.assign({ id: newId }, value);
+            if (shared && Store.pending) {
+              setBusy(true);
+              Store.pending.then(function (stored) { if (stored && dialogOpen) { setBusy(false); done(saved); } });
+              return res;
+            }
+            done(saved);
             return res;
           }
         });
@@ -1422,7 +2096,7 @@
     var t = taskById(taskId);
     if (!t) return;
     confirmDialog({
-      title: 'حذف المهمة؟', message: '«' + t.title + '» ستُحذف من بيانات هذا المتصفح، ولا يمكن التراجع.',
+      title: 'حذف المهمة؟', message: '«' + t.title + '» ستُحذف من البيانات المحفوظة ' + SCOPE + '، ولا يمكن التراجع.',
       confirmLabel: 'حذف المهمة', confirmIcon: 'trash', danger: true
     }).then(function (ok) {
       if (!ok) return;
@@ -1437,11 +2111,11 @@
 
   function renderTeam() {
     var root = h('div');
-    root.append(sectionHead('أعضاء الفريق', 'مطورو Flutter في الفريق، ومنهم قائد الفريق. غيّر حالة التوفر يدوياً من كل بطاقة.'));
+    root.append(sectionHead('أعضاء الفريق', 'مطورو Flutter في الفريق. غيّر حالة التوفر يدوياً من كل بطاقة.'));
     root.append(h('div', { class: 'callout', style: { 'margin-bottom': '20px' } }, icon('info'),
       h('div', { class: 'callout__body' },
         h('p', null, h('strong', null, 'التوفر يحدده كل عضو بنفسه. '), 'لا يتغير تلقائياً، ولا يعني مهمة معينة، ولا يقيس ساعات العمل أو النشاط.'),
-        h('p', null, 'الصور الشخصية اختيارية وتُحفظ في هذا المتصفح فقط خلال هذه المرحلة، ولا تُرفع إلى أي خادم.')
+        h('p', null, shared ? 'الصور الشخصية اختيارية، وتُرفع إلى خادم التطوير ويراها أعضاء الفريق.' : 'الصور الشخصية اختيارية وتُحفظ في هذا المتصفح فقط خلال هذه المرحلة، ولا تُرفع إلى أي خادم.')
       )));
     root.append(h('div', { class: 'grid grid--cards' + stagger() }, Store.state.developers.map(memberCard)));
     return root;
@@ -1452,9 +2126,10 @@
     var blocked = open.filter(function (t) { return t.status === 'blocked'; }).length;
     var availId = 'avail-' + dev.id;
     var availSel = select(Object.keys(C.AVAILABILITY).map(function (k) { return { value: k, label: C.AVAILABILITY[k].label }; }), dev.availability, {
-      id: availId, 'data-focus-key': 'avail-' + dev.id, 'aria-describedby': availId + '-updated',
+      id: availId, 'data-focus-key': 'avail-' + dev.id, 'aria-describedby': availId + '-updated', disabled: !allowed('isMe', dev.id),
       onchange: function (e) {
         var value = e.target.value;
+        ui.flash = 'dev-' + dev.id;
         save(function (st) {
           var d = C.byId(st.developers, dev.id);
           d.availability = value;
@@ -1462,7 +2137,7 @@
         }, 'تم تحديث توفر ' + dev.name + ' إلى «' + C.AVAILABILITY[value].label + '».');
       }
     });
-    return h('article', { class: 'card member', 'aria-labelledby': 'mn-' + dev.id },
+    return h('article', { class: 'card member', 'aria-labelledby': 'mn-' + dev.id, 'data-flash': 'dev-' + dev.id },
       h('div', { class: 'member__top' },
         avatar(dev, 'xl', true),
         h('div', null,
@@ -1491,7 +2166,7 @@
           : h('span', { class: 'xsmall muted', text: 'لم يُضف حساب تيليجرام' })
       ),
       h('div', { class: 'member__foot' },
-        h('button', { type: 'button', class: 'btn btn--secondary', 'data-focus-key': 'edit-profile-' + dev.id, onclick: function () { openProfileDialog(dev.id); } }, icon('pencil'), 'تعديل الملف'),
+        allowed('isMe', dev.id) ? h('button', { type: 'button', class: 'btn btn--secondary', 'data-focus-key': 'edit-profile-' + dev.id, onclick: function () { openProfileDialog(dev.id); } }, icon('pencil'), 'تعديل الملف') : null,
         h('a', { class: 'btn btn--soft', href: '#/tasks?assignee=' + encodeURIComponent(dev.id) }, icon('tasks'), 'المهام')
       )
     );
@@ -1545,12 +2220,12 @@
 
     openDialog({
       title: 'تعديل ملف ' + dev.name,
-      description: 'التغييرات تُحفظ في هذا المتصفح فقط.',
+      description: 'التغييرات تُحفظ ' + SCOPE + '.',
       build: function (close) {
         var previewHost = h('div');
         var fileId = 'photo-' + dev.id;
         var fileInput = h('input', { type: 'file', id: fileId, class: 'file-input', accept: PHOTO_TYPES.join(','), 'aria-describedby': fileId + '-hint ' + fileId + '-error' });
-        var photoHint = h('p', { class: 'field__hint', id: fileId + '-hint' }, 'PNG أو JPEG أو WebP بحجم 2 ميجابايت كحد أقصى. تُقص الصورة وتُصغّر ثم تُحفظ في هذا المتصفح فقط.');
+        var photoHint = h('p', { class: 'field__hint', id: fileId + '-hint' }, 'PNG أو JPEG أو WebP بحجم 2 ميجابايت كحد أقصى. تُقص الصورة وتُصغّر ثم تُحفظ ' + SCOPE + '.');
         var photoError = h('p', { class: 'field__error', id: fileId + '-error', role: 'alert' });
         var removeBtn = h('button', { type: 'button', class: 'btn btn--danger-soft btn--sm' }, icon('trash', 'icon--sm'), 'إزالة الصورة');
         var submitBtn;
@@ -1564,7 +2239,7 @@
           if (submitBtn) submitBtn.disabled = on;
           photoHint.replaceChildren(on
             ? h('span', { class: 'row' }, h('span', { class: 'spinner spinner--sm', 'aria-hidden': 'true' }), 'جارٍ تجهيز الصورة…')
-            : 'PNG أو JPEG أو WebP بحجم 2 ميجابايت كحد أقصى. تُقص الصورة وتُصغّر ثم تُحفظ في هذا المتصفح فقط.');
+            : 'PNG أو JPEG أو WebP بحجم 2 ميجابايت كحد أقصى. تُقص الصورة وتُصغّر ثم تُحفظ ' + SCOPE + '.');
         }
         fileInput.addEventListener('change', function () {
           var file = fileInput.files && fileInput.files[0];
@@ -1609,7 +2284,7 @@
             field({ name: 'role', label: 'الدور', control: input({ value: dev.role, maxlength: C.LIMITS.devRole[1] + 10 }) }),
             field({
               name: 'telegram', label: 'اسم المستخدم في تيليجرام', optional: true,
-              hint: 'مثال: ‎@username‎. يظهر كرابط لأعضاء الفريق.',
+              hint: ['مثال: ', h('bdi', { class: 'ltr', dir: 'ltr', text: '@username' }), '. يظهر كرابط لأعضاء الفريق.'],
               control: input({ value: dev.telegram ? '@' + dev.telegram : '', class: 'input input--ltr', placeholder: '@username', dir: 'ltr', spellcheck: 'false', autocapitalize: 'off' })
             })
           ));
@@ -1625,6 +2300,7 @@
               d.name = value.name; d.role = value.role; d.telegram = value.telegram; d.photo = pendingPhoto;
             });
             if (!res.ok) return res;
+            ui.flash = 'dev-' + dev.id;
             render();
             close(true);
             toast('تم حفظ ملف ' + value.name + '.');
@@ -1649,8 +2325,8 @@
     root.append(h('div', { class: 'callout', style: { 'margin-bottom': '20px' } }, icon('info'),
       h('div', { class: 'callout__body' },
         h('p', null, h('strong', null, 'كيف يعمل الحجز هنا؟ '),
-          'لا يمكن تكرار الحجز نفسه (المشروع + الطريقة + المسار + نطاق العمل) داخل هذا المتصفح. يمكن لأكثر من عضو العمل على المسار نفسه بنطاقات عمل مختلفة، وسيظهر تنبيه للتنسيق.'),
-        h('p', null, 'هذا التحقق محلي فقط. منع التعارض فعلياً بين الأشخاص والأجهزة يتطلب عملية ذرّية على الخادم مع قيد فريد في قاعدة البيانات.')
+          'لا يمكن تكرار الحجز نفسه (المشروع + الطريقة + المسار + نطاق العمل) ' + SCOPE + '. يمكن لأكثر من عضو العمل على المسار نفسه بنطاقات عمل مختلفة، وسيظهر تنبيه للتنسيق.'),
+        h('p', null, shared ? 'يتحقق الخادم من ذلك لكل الأشخاص والأجهزة.' : 'هذا التحقق محلي فقط. منع التعارض فعلياً بين الأشخاص والأجهزة يتطلب عملية ذرّية على الخادم مع قيد فريد في قاعدة البيانات.')
       )));
 
     if (!s.projects.length) {
@@ -1705,11 +2381,11 @@
     var overlapNames = [];
     overlaps.forEach(function (o) { var d = devById(o.developerId); if (d && overlapNames.indexOf(d.name) === -1) overlapNames.push(d.name); });
     var label = r.method + ' ' + r.path;
-    return h('li', { class: 'card res' + (r.status === 'released' ? ' res--released' : '') },
+    return h('li', { class: 'card res' + (r.status === 'released' ? ' res--released' : ''), 'data-flash': 'res-' + r.id },
       h('div', { style: { 'min-width': '0' } },
         h('div', { class: 'res__endpoint' },
           h('span', { class: 'method method--' + r.method, text: r.method }),
-          h('span', { class: 'res__path', text: r.path }),
+          h('span', { class: 'res__path' }, pathNodes(r.path)),
           r.status === 'active'
             ? h('span', { class: 'badge badge--primary' }, icon('lock'), 'نشط')
             : h('span', { class: 'badge' }, icon('unlock'), 'محرَّر'),
@@ -1724,7 +2400,7 @@
         )
       ),
       h('div', { class: 'res__side' },
-        r.status === 'active'
+        r.status === 'active' && allowed('canRelease', r)
           ? h('button', {
             type: 'button', class: 'btn btn--secondary btn--sm', 'data-focus-key': 'release-' + r.id,
             'aria-label': 'تحرير حجز ' + label + ' — ' + r.scope,
@@ -1743,7 +2419,7 @@
       title: 'تحرير الحجز؟',
       message: [
         r.method + ' ' + r.path + ' — «' + r.scope + '» (' + (dev ? dev.name : '') + ').',
-        'سيبقى الحجز في السجل كمحرَّر، ويمكن للفريق حجز النطاق نفسه من جديد. في هذه النسخة لا يوجد تسجيل دخول، لذا تأكد أن صاحب الحجز موافق.'
+        'سيبقى الحجز في السجل كمحرَّر، ويمكن للفريق حجز النطاق نفسه من جديد.' + (shared ? '' : ' في النسخة التجريبية لا يوجد تسجيل دخول، لذا تأكد أن صاحب الحجز موافق.')
       ],
       confirmLabel: 'تحرير الحجز', confirmIcon: 'unlock'
     }).then(function (ok) {
@@ -1757,7 +2433,8 @@
     });
   }
 
-  function openReservationDialog() {
+  /** `prefill` ({ projectId, method, path }) comes from a task's API entry; the scope is still typed by the user. */
+  function openReservationDialog(prefill) {
     var s = Store.state;
     if (!s.projects.some(function (p) { return p.status !== 'archived'; })) {
       toast('أضف مشروعاً نشطاً أولاً، ثم احجز مساراته.', 'info');
@@ -1765,23 +2442,66 @@
       return;
     }
     var defaultProject = (ui.resFilters.project && (projectById(ui.resFilters.project) || {}).status !== 'archived' && ui.resFilters.project) || '';
+    if (prefill && (projectById(prefill.projectId) || {}).status !== 'archived') defaultProject = prefill.projectId;
+    var initialMethod = prefill && C.HTTP_METHODS.indexOf(prefill.method) !== -1 ? prefill.method : 'GET';
 
     openDialog({
       title: 'حجز مسار API',
+      initialFocus: prefill ? '[name=scope]' : null,
       description: 'أبلغ الفريق أنك ستعمل على هذا المسار. يمكن لعدة أعضاء العمل على المسار نفسه بنطاقات مختلفة.',
       build: function (close) {
         var hint = h('div', { class: 'endpoint-hint', 'aria-live': 'polite' });
+
+        // HTTP method: a native <select> inside a wrapper tinted by the selected method.
+        var methodSel = select(C.HTTP_METHODS.map(function (m) { return { value: m, label: m }; }), initialMethod, { dir: 'ltr' });
+        var methodWrap = h('div', { class: 'method-select', 'data-method': initialMethod });
+        var methodField = field({ name: 'method', label: 'طريقة HTTP', hint: 'لون الطريقة يطابق شارتها في قائمة الحجوزات.', control: methodSel });
+        methodSel.replaceWith(methodWrap);
+        methodWrap.append(methodSel);
+
+        var pathInput = input({ class: 'input input--ltr', dir: 'ltr', value: prefill ? prefill.path : null, placeholder: '/api/v1/orders/{id}', spellcheck: 'false', autocapitalize: 'off', maxlength: C.LIMITS.path[1] + 10 });
+        var pathField = field({ name: 'path', label: 'مسار الواجهة', hint: ['بدون النطاق أو معاملات الاستعلام، مثل ', h('bdi', { class: 'ltr', dir: 'ltr', text: '/api/v1/orders/{id}' }), '.'], control: pathInput });
+
+        // Full-width preview so long paths stay readable even when the input scrolls.
+        var previewMethod = h('span', { class: 'method method--GET', text: 'GET' });
+        var previewPath = h('span', { class: 'endpoint-preview__path endpoint-preview__path--empty', text: 'اكتب المسار لعرض المعاينة' });
+        var preview = h('div', { class: 'endpoint-preview' },
+          h('span', { class: 'endpoint-preview__label', text: 'المسار المحجوز:' }),
+          h('div', { class: 'endpoint-preview__value' }, previewMethod, previewPath));
+
+        function setMethod(m, animate) {
+          var known = C.HTTP_METHODS.indexOf(m) !== -1;
+          methodWrap.setAttribute('data-method', known ? m : 'OTHER');
+          previewMethod.className = 'method' + (known ? ' method--' + m : '');
+          previewMethod.textContent = m;
+          if (animate && !reducedMotion.matches) {
+            methodWrap.classList.remove('is-changed');
+            void methodWrap.offsetWidth;
+            methodWrap.classList.add('is-changed');
+          }
+        }
+        function setPreviewPath() {
+          var p = C.cleanText(pathInput.value);
+          if (p) previewPath.replaceChildren.apply(previewPath, pathNodes(p));
+          else previewPath.textContent = 'اكتب المسار لعرض المعاينة';
+          previewPath.classList.toggle('endpoint-preview__path--empty', !p);
+        }
+        methodSel.addEventListener('change', function () { setMethod(methodSel.value, true); });
+        pathInput.addEventListener('input', setPreviewPath);
+        setMethod(initialMethod, false);
+        setPreviewPath();
+
         var form = formShell(function (body) {
           body.append(h('div', { class: 'form' },
             requiredNote(),
             h('div', { class: 'form__grid' },
               field({ name: 'projectId', label: 'المشروع', control: select(projectOptions('اختر المشروع', false), defaultProject) }),
-              field({ name: 'developerId', label: 'العضو المسؤول', control: select(devOptions('اختر عضو الفريق'), '') })
+              field({ name: 'developerId', label: 'العضو المسؤول', control: select(shared
+                ? devOptions('اختر عضو الفريق').filter(function (o) { return Store.isMe(o.value); })
+                : devOptions('اختر عضو الفريق'), shared ? Store.me.id : '') })
             ),
-            h('div', { class: 'form__grid form__grid--3' },
-              field({ name: 'method', label: 'طريقة HTTP', control: select(C.HTTP_METHODS.map(function (m) { return { value: m, label: m }; }), 'GET', { dir: 'ltr' }) }),
-              field({ name: 'path', label: 'مسار الواجهة', hint: 'مثال: ‎/api/v1/orders/{id}‎ — بدون النطاق أو معاملات الاستعلام.', control: input({ class: 'input input--ltr', dir: 'ltr', placeholder: '/api/v1/orders/{id}', spellcheck: 'false', autocapitalize: 'off', maxlength: C.LIMITS.path[1] + 10 }) })
-            ),
+            h('div', { class: 'form__pair' }, methodField, pathField),
+            preview,
             field({ name: 'scope', label: 'نطاق العمل', hint: 'ما الذي ستعمل عليه في هذا المسار؟ مثال: إضافة ترقيم الصفحات.', control: input({ maxlength: C.LIMITS.scope[1] + 10 }) }),
             hint
           ));
@@ -1810,15 +2530,18 @@
             )));
         }
 
+        if (prefill) updateHint(formValues(form));
         wireForm(form, {
           validate: function (v) { return C.validateReservation(v, Store.state); },
           onInput: updateHint,
           onValid: function (value) {
             var overlaps = C.findEndpointOverlaps(Store.state, value);
+            var newId = C.uid('res');
             var res = Store.commit(function (st) {
-              st.reservations.push(Object.assign({ id: C.uid('res'), status: 'active', createdAt: new Date().toISOString(), releasedAt: '' }, value));
+              st.reservations.push(Object.assign({ id: newId, status: 'active', createdAt: new Date().toISOString(), releasedAt: '' }, value));
             });
             if (!res.ok) return res;
+            ui.flash = 'res-' + newId;
             if (ui.resFilters.status === 'released') ui.resFilters.status = 'active';
             render();
             close(true);
@@ -1841,6 +2564,10 @@
   /* ================================================================== */
 
   function openAboutDialog() {
+    if (shared) {
+      toast('مساحة مشتركة على خادم التطوير، للاختبار بحسابات مؤقتة فقط. ليست جاهزة للاستخدام الفعلي.', 'info');
+      return;
+    }
     openDialog({
       title: 'عن هذه النسخة التجريبية',
       dismissOnBackdrop: true,
@@ -1852,11 +2579,13 @@
             h('h3', null, 'أين تُحفظ البيانات؟'),
             h('p', null, Store.mode === 'local'
               ? 'في التخزين المحلي (localStorage) لهذا المتصفح على هذا الجهاز فقط. كل شخص يرى نسخته الخاصة.'
-              : 'في ذاكرة الصفحة فقط، لأن التخزين المحلي غير متاح في هذا المتصفح. ستضيع التغييرات عند التحديث.'),
+              : Store.memoryReason === 'unavailable'
+                ? 'في ذاكرة الصفحة فقط، لأن التخزين المحلي غير متاح في هذا المتصفح. ستضيع التغييرات عند التحديث.'
+                : 'في ذاكرة الصفحة فقط مؤقتاً، لأن البيانات المحفوظة في هذا المتصفح لا يمكن قراءتها بهذه النسخة، وقد تركناها دون تغيير. ستضيع التغييرات عند التحديث.'),
             h('h3', null, 'ما الذي لا توفره هذه النسخة؟'),
             h('ul', null,
               h('li', null, 'لا مشاركة للبيانات بين أعضاء الفريق أو بين الأجهزة.'),
-              h('li', null, 'لا تسجيل دخول ولا صلاحيات؛ أي شخص يستخدم هذا المتصفح يستطيع تعديل كل البيانات.'),
+              h('li', null, 'تسجيل الدخول تجربة منفصلة ولا يحمي هذه البيانات؛ أي شخص يستخدم هذا المتصفح يستطيع تعديلها كلها.'),
               h('li', null, 'لا حالة حضور لحظية؛ التوفر يُحدَّث يدوياً فقط.'),
               h('li', null, 'لا منع موثوق للتعارض على مسارات الـ API بين الأجهزة؛ ذلك يتطلب عملية ذرّية وقيداً فريداً على الخادم.')
             ),
@@ -1884,7 +2613,7 @@
       ui.projectFilter = 'all';
       closeNav(false);
       render();
-      toast('تمت استعادة البيانات التجريبية.');
+      toast('تمت استعادة البيانات التجريبية.' + (res.backupKey ? ' احتفظنا بنسخة من البيانات السابقة باسم ' + res.backupKey + '.' : ''));
       focusPageTitle();
     });
   }
@@ -1950,7 +2679,7 @@
     }
 
     document.getElementById('pageTitle').textContent = route.title;
-    document.title = route.title + ' — مساحة الفريق (تجريبية)';
+    document.title = route.title + (shared ? ' — مساحة الفريق (خادم التطوير)' : ' — مساحة الفريق (تجريبية)');
     $all('.nav__link').forEach(function (a) {
       if (a.getAttribute('data-route') === ui.route) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
@@ -1960,6 +2689,15 @@
     if (badge) {
       badge.hidden = stats.openTasks === 0;
       badge.replaceChildren(String(stats.openTasks), h('span', { class: 'sr-only' }, ' مهام مفتوحة'));
+    }
+
+    if (ui.flash) {
+      var flashEl = viewEl.querySelector('[data-flash="' + cssEscape(ui.flash) + '"]');
+      ui.flash = null;
+      if (flashEl && !reducedMotion.matches) {
+        flashEl.classList.add('is-flashing');
+        flashEl.addEventListener('animationend', function () { flashEl.classList.remove('is-flashing'); }, { once: true });
+      }
     }
 
     if (opts.focusTitle) {
@@ -2060,11 +2798,9 @@
   /* Another tab in the same browser changed the data: reload it. */
   window.addEventListener('storage', function (e) {
     if (e.key !== C.STORAGE_KEY || Store.mode !== 'local' || e.newValue === null) return;
-    try {
-      Store.state = C.sanitizeState(JSON.parse(e.newValue)).state;
-      if (!document.querySelector('dialog[open]')) render();
-      toast('تم تحديث البيانات من تبويب آخر في هذا المتصفح.', 'info');
-    } catch (err) { /* ignore malformed external writes */ }
+    if (!Store.adopt(e.newValue)) return; // unreadable or newer: saving stays guarded
+    if (!document.querySelector('dialog[open]')) render();
+    toast('تم تحديث البيانات من تبويب آخر في هذا المتصفح.', 'info');
   });
 
   var todayEl = document.getElementById('todayLabel');
@@ -2072,8 +2808,65 @@
   todayEl.textContent = fmtLongDate.format(nowDate);
   todayEl.setAttribute('datetime', C.toISODate(nowDate));
 
-  Store.init();
-  showStoreNotices();
-  window.addEventListener('hashchange', function () { onRouteChange(false); });
-  onRouteChange(true);
+  /** Labels the page as shared development data instead of the local demo. */
+  function markShared() {
+    $('.demo-chip').lastChild.textContent = ' خادم التطوير';
+    $('.demo-chip').title = 'بيانات مشتركة على مشروع التطوير، للاختبار فقط';
+    $('.demo-banner p').replaceChildren(
+      h('strong', null, 'بيانات اختبار مشتركة: '),
+      'تُحفظ على خادم التطوير ويراها كل من سجّل الدخول. استخدم حسابات مؤقتة وبيانات غير حساسة؛ التطبيق ليس جاهزاً للاستخدام الفعلي.');
+    var refreshBtn = $('.demo-banner .link-btn');
+    refreshBtn.removeAttribute('data-action');
+    refreshBtn.textContent = 'تحديث';
+    refreshBtn.addEventListener('click', function () { Store.refresh(); });
+    $('.storage-note p').textContent = 'البيانات مشتركة ومحفوظة على خادم التطوير.';
+    $('a[href="login.html"] span').textContent = 'الحساب وتسجيل الخروج';
+    document.getElementById('resetBtn').hidden = true;
+  }
+
+  function start() {
+    showStoreNotices();
+    window.addEventListener('hashchange', function () {
+      onRouteChange(false);
+      if (shared) Store.refresh();
+    });
+    onRouteChange(true);
+  }
+
+  function startShared() {
+    Store.load().then(function () {
+      start();
+      document.addEventListener('visibilitychange', function () { if (!document.hidden) Store.refresh(); });
+    }, function (err) {
+      if (err && err.kind === 'not_authenticated') {
+        try { window.sessionStorage.removeItem(SESSION_KEY); } catch (e) { /* ignore */ }
+        location.replace('login.html');
+        return;
+      }
+      // Nothing was loaded: the banner must not claim shared data is shown.
+      $('.demo-banner p').replaceChildren(h('strong', null, 'لا توجد بيانات معروضة: '), 'لم تُحمّل بيانات الفريق من الخادم.');
+      $('.storage-note p').textContent = 'لم تُحمّل بيانات من الخادم.';
+      // Do not fall back to the demo on its own: its data would look like the team's.
+      if (err && err.kind === 'unavailable') {
+        viewEl.replaceChildren(h('div', { class: 'card' }, emptyState({
+          icon: 'info', title: 'مساحة العمل المشتركة غير مفعّلة على الخادم بعد',
+          text: 'تحقّق الخادم من دخولك، لكن بيانات الفريق المشتركة لم تُنشر على خادم التطوير بعد، لذلك لا يُعرض هنا شيء على أنه مشترك. يمكنك فتح النسخة التجريبية المحلية: بياناتها نموذجية ومحفوظة في هذا المتصفح فقط، ولا يحميها تسجيل الدخول.',
+          action: h('a', { class: 'btn btn--primary', href: 'index.html?local=1#/dashboard' }, 'فتح النسخة التجريبية المحلية')
+        })));
+        return;
+      }
+      viewEl.replaceChildren(h('div', { class: 'card' }, emptyState({
+        icon: 'alert', title: 'تعذّر تحميل بيانات الفريق', text: window.TWShared.messageFor(err),
+        action: h('button', { type: 'button', class: 'btn btn--primary', onclick: function () { location.reload(); } }, icon('refresh'), 'إعادة المحاولة')
+      })));
+    });
+  }
+
+  if (shared) {
+    markShared();
+    startShared();
+  } else {
+    Store.init();
+    start();
+  }
 })();
