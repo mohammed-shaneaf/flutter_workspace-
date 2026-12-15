@@ -127,7 +127,7 @@
     }
     if (state === 'signed-in') {
       clearCode(); // the code is not kept once the server has accepted it
-      welcome.textContent = 'أهلاً ' + view.member.display_name + (view.member.is_admin ? ' (قائد الفريق)' : '') + '. تحقّق الخادم من دخولك.';
+      welcome.textContent = 'أهلاً ' + view.member.display_name + '. تحقّق الخادم من دخولك.';
       sessionMeta.textContent = 'الجلسة محفوظة في هذا التبويب فقط، وتنتهي بإغلاقه أو بعد 12 ساعة.';
       (view.members || []).forEach(function (m) {
         var li = document.createElement('li');

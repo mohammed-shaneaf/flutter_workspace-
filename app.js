@@ -66,6 +66,8 @@
   function $all(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
 
   var reducedMotion = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
+  // Matches the single-column dashboard breakpoint in styles.css (1180px).
+  var narrowDash = window.matchMedia ? window.matchMedia('(max-width: 1180px)') : { matches: false };
 
   /* ================================================================== */
   /* Formatting                                                          */
@@ -79,6 +81,7 @@
   var pluralRules = new Intl.PluralRules('ar');
 
   var NOUNS = {
+    member: { zero: 'لا يوجد أعضاء', one: 'عضو واحد', two: 'عضوين', few: '{n} أعضاء', many: '{n} عضواً', other: '{n} عضو' },
     task: { zero: 'لا توجد مهام', one: 'مهمة واحدة', two: 'مهمتان', few: '{n} مهام', many: '{n} مهمة', other: '{n} مهمة' },
     project: { zero: 'لا توجد مشاريع', one: 'مشروع واحد', two: 'مشروعان', few: '{n} مشاريع', many: '{n} مشروعاً', other: '{n} مشروع' },
     reservation: { zero: 'لا توجد حجوزات', one: 'حجز واحد', two: 'حجزان', few: '{n} حجوزات', many: '{n} حجزاً', other: '{n} حجز' },
@@ -426,7 +429,7 @@
   function devOptions(placeholder) {
     var opts = placeholder ? [{ value: '', label: placeholder }] : [];
     return opts.concat(Store.state.developers.filter(function (d) { return d.active !== false; }).map(function (d) {
-      return { value: d.id, label: d.name + (d.isLead ? ' (قائد الفريق)' : '') };
+      return { value: d.id, label: d.name };
     }));
   }
 
@@ -547,9 +550,13 @@
   /* Shared presentational pieces                                        */
   /* ================================================================== */
 
-  var AVATAR_COLORS = ['#3459d6', '#6a4bd1', '#0b7a5b', '#b4531a', '#0e6f8f', '#a3366a'];
+  // Six well-separated hues, all dark enough for white initials (≥ 4.5:1).
+  var AVATAR_COLORS = ['#3459d6', '#0b7a5b', '#a3366a', '#9a4a12', '#6a4bd1', '#0e6f8f'];
 
+  /** Members get colours in team order, so a small team never shares one; the hash is a fallback. */
   function avatarColor(id) {
+    var i = Store.state.developers.findIndex(function (d) { return d.id === id; });
+    if (i !== -1) return AVATAR_COLORS[i % AVATAR_COLORS.length];
     var sum = 0;
     for (var i = 0; i < id.length; i++) sum = (sum + id.charCodeAt(i) * (i + 1)) % 9973;
     return AVATAR_COLORS[sum % AVATAR_COLORS.length];
@@ -632,10 +639,6 @@
           h('b', { class: 'truncate', text: dev ? dev.name : 'غير محدد' }))
       ];
     }));
-  }
-
-  function leadMark() {
-    return h('span', { class: 'lead-mark', title: 'قائد الفريق' }, icon('star'), h('span', { class: 'sr-only' }, 'قائد الفريق'));
   }
 
   function progressBar(pct, label) {
@@ -722,11 +725,18 @@
     var root = h('div', { class: 'dash' });
 
     root.append(heroSection(stats, follow));
-    root.append(kpiSection(stats));
-    root.append(h('div', { class: 'dash-grid' },
-      h('div', { class: 'dash-col' }, teamPanel(), projectsPanel(now)),
-      h('div', { class: 'dash-col dash-col--aside' }, followUpPanel(follow), apiPanel())
-    ));
+    if (narrowDash.matches) {
+      // One column: what needs attention comes first. The DOM order changes
+      // too, so keyboard and screen-reader order match what is seen.
+      root.append(h('div', { class: 'dash-grid' },
+        h('div', { class: 'dash-col' }, followUpPanel(follow), teamPanel(), kpiSection(stats), projectsPanel(now), apiPanel())));
+    } else {
+      root.append(kpiSection(stats));
+      root.append(h('div', { class: 'dash-grid' },
+        h('div', { class: 'dash-col' }, teamPanel(), projectsPanel(now)),
+        h('div', { class: 'dash-col dash-col--aside' }, followUpPanel(follow), apiPanel())
+      ));
+    }
     root.append(recentPanel());
     return root;
   }
@@ -738,7 +748,7 @@
     var quoteText = h('blockquote', { class: 'quote__text', text: '«' + quote.text + '»' });
     var quoteAuthor = h('p', { class: 'quote__author', text: '— ' + quote.author });
     var quoteCard = h('figure', { class: 'quote' },
-      h('p', { class: 'quote__label' }, icon('quote'), 'إلهام اليوم'),
+      h('p', { class: 'quote__label' }, icon('quote'), 'فكرة لليوم'),
       h('div', { 'aria-live': 'polite' }, quoteText),
       h('figcaption', { class: 'quote__foot' },
         quoteAuthor,
@@ -769,25 +779,32 @@
     }
     pulses.push(pulse('#/endpoints', '', 'server', 'حجوزات API نشطة', stats.activeReservations));
 
+    // Same scope as the stats: tasks of projects that are not archived.
+    var live = {};
+    Store.state.projects.forEach(function (p) { if (p.status !== 'archived') live[p.id] = true; });
+    var inProgress = Store.state.tasks.filter(function (t) { return live[t.projectId] && t.status === 'in_progress'; }).length;
     var summary = stats.openTasks === 0
       ? 'لا توجد مهام مفتوحة الآن. أضف مهمة جديدة عندما يبدأ عمل جديد.'
-      : 'نظرة سريعة على توفر الفريق، وما يعمل عليه كل عضو، وما يحتاج إلى متابعة اليوم.';
+      : 'المهام المفتوحة: ' + stats.openTasks + '، منها ' + inProgress + ' قيد التنفيذ. وهذا ما يحتاج إلى متابعة اليوم.';
 
-    return h('section', { class: 'hero section' + stagger(), 'aria-labelledby': 'welcome-title' },
+    var me = Store.me && devById(Store.me.id);
+    var name = me ? me.name.split(' ')[0] : 'فريق Flutter';
+    return h('section', { class: 'hero section', 'aria-labelledby': 'welcome-title' },
       h('div', { class: 'card welcome' },
-        h('span', { class: 'welcome__eyebrow' }, icon('calendar'), 'ملخص اليوم'),
-        h('div', null,
-          h('h2', { class: 'welcome__title', id: 'welcome-title', text: greeting() + '، فريق Flutter' }),
-          h('p', { class: 'welcome__text', text: summary })
+        h('div', { class: 'welcome__main' },
+          h('div', null,
+            h('h2', { class: 'welcome__title', id: 'welcome-title', text: greeting() + '، ' + name }),
+            h('p', { class: 'welcome__text', text: summary })
+          ),
+          h('div', { class: 'pulse-list', role: 'list', 'aria-label': 'مؤشرات اليوم' },
+            pulses.map(function (p) { p.setAttribute('role', 'listitem'); return p; })),
+          h('div', { class: 'welcome__actions' },
+            primaryButton('مهمة جديدة', 'plus', function () { openTaskDialog(); }, 'dash-new-task'),
+            h('button', { type: 'button', class: 'btn btn--secondary', 'data-focus-key': 'dash-new-res', onclick: function () { openReservationDialog(); } }, icon('server'), 'حجز مسار API')
+          )
         ),
-        h('div', { class: 'pulse-list', role: 'list', 'aria-label': 'مؤشرات سريعة' },
-          pulses.map(function (p) { p.setAttribute('role', 'listitem'); return p; })),
-        h('div', { class: 'welcome__actions' },
-          primaryButton('مهمة جديدة', 'plus', function () { openTaskDialog(); }, 'dash-new-task'),
-          h('button', { type: 'button', class: 'btn btn--secondary', 'data-focus-key': 'dash-new-res', onclick: function () { openReservationDialog(); } }, icon('server'), 'حجز مسار API')
-        )
-      ),
-      quoteCard
+        quoteCard
+      )
     );
   }
 
@@ -815,17 +832,11 @@
     return h('section', { class: 'section', 'aria-label': 'ملخص الأرقام' },
       h('div', { class: 'grid grid--stats' + stagger() },
         kpiCard({
-          key: 'team', href: '#/team', icon: 'users', label: 'أعضاء الفريق', value: String(stats.teamSize),
-          meta: 'مطورو Flutter في الفريق.',
-          visual: h('div', { class: 'avatar-stack' }, Store.state.developers.map(function (d) { return avatar(d, 'sm', true); })),
-          go: 'صفحة الفريق'
-        }),
-        kpiCard({
-          key: 'availability', href: '#/team', icon: 'circle-check', tone: 'tone-success', label: 'متاح الآن',
-          value: String(stats.availableCount), suffix: 'من ' + stats.teamSize,
-          meta: 'حسب ما يبلغ عنه كل عضو يدوياً.',
+          key: 'availability', href: '#/team', icon: 'users', tone: 'tone-success', label: 'متاح لعمل جديد',
+          value: String(stats.availableCount), suffix: 'من ' + count(stats.teamSize, 'member'),
+          meta: 'كما أبلغ كل عضو يدوياً، وليس حضوراً لحظياً.',
           visual: h('div', { class: 'stack', style: { gap: '8px' } }, segBar(avail), legend(avail)),
-          go: 'تحديث التوفر'
+          go: 'الفريق والتوفر'
         }),
         kpiCard({
           key: 'projects', href: '#/projects', icon: 'folder', tone: 'tone-violet', label: 'المشاريع',
@@ -877,7 +888,7 @@
   function teamPanel() {
     return panel({
       key: 'team', title: 'الفريق اليوم',
-      desc: 'التوفر يحدده كل عضو بنفسه، والمهمة الحالية تُستنتج من حالة المهام فقط.',
+      desc: 'التوفر يبلّغ عنه كل عضو يدوياً، والمهمة الحالية مأخوذة من حالة مهامه.',
       link: h('a', { class: 'text-link nowrap', href: '#/team' }, 'إدارة الفريق', icon('arrow-left'))
     }, h('div', { class: 'team-grid' + stagger() }, Store.state.developers.map(devCard)));
   }
@@ -905,13 +916,15 @@
       h('div', { class: 'dev-card__head' },
         avatar(dev, '', true),
         h('div', { class: 'dev-card__who' },
-          h('h3', { class: 'dev-card__name' }, h('span', { class: 'truncate', text: dev.name }), dev.isLead ? leadMark() : null),
+          h('h3', { class: 'dev-card__name' }, h('span', { class: 'truncate', text: dev.name })),
           h('p', { class: 'dev-card__role truncate', text: dev.role })
         )
       ),
       h('div', { class: 'dev-card__status' },
         availabilityBadge(dev.availability),
-        h('span', { class: 'xsmall muted' }, timeEl(dev.availabilityUpdatedAt, 'تحديث '))),
+        dev.availabilityUpdatedAt
+          ? h('span', { class: 'xsmall muted' }, timeEl(dev.availabilityUpdatedAt, 'أبلغ عنه '))
+          : h('span', { class: 'xsmall muted', text: 'لم يُبلِّغ عن توفره بعد' })),
       taskBox
     );
   }
@@ -928,16 +941,12 @@
     } else {
       body = h('div', null, list.map(function (p) {
         var pr = C.projectProgress(Store.state, p.id, now);
-        var names = pr.memberIds.map(function (id) { var d = devById(id); return d ? d.name : ''; }).filter(Boolean);
         return h('div', { class: 'project-row' },
           h('div', { class: 'project-row__head' },
             h('h3', { class: 'project-row__name' },
               h('span', { class: 'project-row__dot', 'aria-hidden': 'true' }),
               h('a', { class: 'truncate', href: '#/tasks?project=' + encodeURIComponent(p.id), text: p.name })),
-            p.status !== 'active'
-              ? projectBadge(p.status)
-              : names.length ? h('div', { class: 'avatar-stack', role: 'img', 'aria-label': 'المشاركون: ' + names.join('، ') },
-                pr.memberIds.slice(0, 4).map(function (id) { var d = devById(id); return d ? avatar(d, 'xs') : null; })) : null
+            p.status !== 'active' ? projectBadge(p.status) : null
           ),
           projectRolesInline(p),
           h('div', { class: 'progress__row' },
@@ -1047,8 +1056,9 @@
           var d = devById(r.developerId);
           var p = projectById(r.projectId);
           return h('li', { class: 'res-mini__item' },
-            h('span', { class: 'method method--' + r.method, text: r.method }),
-            h('span', { class: 'res-mini__path truncate', title: r.path, text: r.path }),
+            h('bdi', { class: 'res-mini__ep', dir: 'ltr', title: r.method + ' ' + r.path },
+              h('span', { class: 'method method--' + r.method, text: r.method }),
+              h('span', { class: 'res-mini__path truncate', text: r.path })),
             h('p', { class: 'res-mini__meta' },
               d ? avatar(d, 'xs') : null, h('span', { text: d ? d.name : '—' }),
               h('span', { class: 'meta-sep', 'aria-hidden': 'true' }), h('span', { text: p ? p.name : '—' }),
@@ -1936,10 +1946,10 @@
         estimateCtrl.addEventListener('input', updateEstimatePreview);
         updateEstimatePreview();
         var estimateField = field({
-          name: 'estimate', label: 'الوقت المقدر (بالساعات)', optional: estimateOptional,
+          name: 'estimate', label: 'الوقت المقدر (بالساعات)', optional: estimateOptional, full: true, extraClass: 'field--estimate',
           hint: estimateOptional
-            ? 'لم يُحدَّد لهذه المهمة بعد. أضفه الآن أو اتركه فارغاً. أرباع الساعة مسموحة: 0.25 = 15 دقيقة.'
-            : 'تقدير لحجم العمل، منفصل عن تاريخ الإنجاز. أرباع الساعة مسموحة: 0.25 = 15 دقيقة، 1.5 = ساعة ونصف.',
+            ? 'لم يُحدَّد بعد؛ أضفه الآن أو اتركه فارغاً. بأرباع الساعة: 0.25 = 15 دقيقة.'
+            : 'بأرباع الساعة: 0.25 = 15 دقيقة، 1.5 = ساعة ونصف. لا يغيّر تاريخ الإنجاز.',
           control: estimateCtrl
         });
         estimateField.insertBefore(estimatePreview, $('.field__hint', estimateField));
@@ -1958,10 +1968,10 @@
             h('div', { class: 'form__grid' },
               field({ name: 'projectId', label: 'المشروع', control: projectCtrl }),
               field({ name: 'assigneeId', label: 'المسؤول', control: select(devOptions('اختر عضو الفريق'), defaults.assigneeId) }),
-              field({ name: 'due', label: 'تاريخ الإنجاز المتوقع', control: dueCtrl }),
-              estimateField,
               field({ name: 'status', label: 'الحالة', control: statusCtrl }),
-              blockerField
+              field({ name: 'due', label: 'تاريخ الإنجاز المتوقع', control: dueCtrl }),
+              blockerField,
+              estimateField
             ),
             apis.el
           ));
@@ -2060,7 +2070,7 @@
 
   function renderTeam() {
     var root = h('div');
-    root.append(sectionHead('أعضاء الفريق', 'مطورو Flutter في الفريق. غيّر حالة التوفر يدوياً من كل بطاقة.'));
+    root.append(sectionHead('أعضاء الفريق', 'مطورو Flutter في الفريق. يحدّث كل عضو توفره من بطاقته.'));
     root.append(h('div', { class: 'callout', style: { 'margin-bottom': '20px' } }, icon('info'),
       h('div', { class: 'callout__body' },
         h('p', null, h('strong', null, 'التوفر يحدده كل عضو بنفسه. '), 'لا يتغير تلقائياً، ولا يعني مهمة معينة، ولا يقيس ساعات العمل أو النشاط.'),
@@ -2094,18 +2104,25 @@
           h('p', { class: 'member__role', text: dev.role })
         ),
         h('div', { class: 'member__stats' },
-          dev.isLead ? h('span', { class: 'badge badge--violet' }, icon('star'), 'قائد الفريق') : null,
+          dev.isTest ? h('span', { class: 'badge badge--warning', title: 'عضو أُنشئ للاختبار على خادم التطوير' }, icon('info'), 'حساب تجريبي') : null,
           h('span', { class: 'badge badge--outline', text: open.length ? 'المهام المفتوحة: ' + open.length : 'لا مهام مفتوحة' }),
           blocked ? h('span', { class: 'badge badge--danger' }, icon('octagon-alert'), 'المتعثرة: ' + blocked) : null
         )
       ),
-      h('div', { class: 'member__section field' },
-        h('label', { class: 'field__label', for: availId }, 'حالة التوفر'),
-        availSel,
-        h('span', { class: 'member__updated', id: availId + '-updated' },
-          h('span', { text: C.AVAILABILITY[dev.availability].hint + '.' }), h('br'),
-          'آخر تحديث للحالة: ', timeEl(dev.availabilityUpdatedAt))
-      ),
+      // Only the member reports their own availability: they get the control,
+      // everyone else sees what was reported and when.
+      allowed('isMe', dev.id)
+        ? h('div', { class: 'member__section field' },
+          h('label', { class: 'field__label', for: availId }, 'توفرك الآن'),
+          availSel,
+          h('span', { class: 'member__updated', id: availId + '-updated' },
+            h('span', { text: C.AVAILABILITY[dev.availability].hint + '.' }), h('br'),
+            'آخر تحديث منك: ', timeEl(dev.availabilityUpdatedAt)))
+        : h('div', { class: 'member__section member__avail' },
+          h('p', { class: 'field__label', text: 'التوفر' }),
+          h('div', { class: 'member__avail-row' }, availabilityBadge(dev.availability), h('span', { class: 'member__hint', text: C.AVAILABILITY[dev.availability].hint + '.' })),
+          h('span', { class: 'member__updated' },
+            dev.availabilityUpdatedAt ? ['أبلغ عنه ' + dev.name.split(' ')[0] + ' ', timeEl(dev.availabilityUpdatedAt)] : 'لم يُبلِّغ عن توفره بعد')),
       h('div', { class: 'member__links' },
         dev.telegram
           ? h('a', {
@@ -2333,8 +2350,10 @@
     return h('li', { class: 'card res' + (r.status === 'released' ? ' res--released' : ''), 'data-flash': 'res-' + r.id },
       h('div', { style: { 'min-width': '0' } },
         h('div', { class: 'res__endpoint' },
-          h('span', { class: 'method method--' + r.method, text: r.method }),
-          h('span', { class: 'res__path' }, pathNodes(r.path)),
+          // "METHOD /path" reads left to right as one unit, as on task cards.
+          h('bdi', { class: 'res__ep', dir: 'ltr' },
+            h('span', { class: 'method method--' + r.method, text: r.method }),
+            h('span', { class: 'res__path' }, pathNodes(r.path))),
           r.status === 'active'
             ? h('span', { class: 'badge badge--primary' }, icon('lock'), 'نشط')
             : h('span', { class: 'badge' }, icon('unlock'), 'محرَّر'),
@@ -2594,6 +2613,13 @@
       if (again) again.focus({ preventScroll: true });
       else focusPageTitle();
     }
+  }
+
+  // Crossing the breakpoint re-orders the dashboard (never under an open dialog).
+  if (narrowDash.addEventListener) {
+    narrowDash.addEventListener('change', function () {
+      if (ui.route === 'dashboard' && Store.me && !document.querySelector('dialog[open]')) render();
+    });
   }
 
   function onRouteChange(initial) {
